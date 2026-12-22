@@ -9,12 +9,16 @@ use Magento\Framework\Model\AbstractModel;
 /**
  * AxiTrace event-log entity backing the `axitrace_event_log` table.
  *
- * Tracks every order-state transition that should produce an outbound event.
+ * One row per purchase, credit memo or cancellation that has to reach AxiTrace.
  * Lifecycle:
- *   - Observer INSERTs the row with status=pending BEFORE publishing to MQ.
- *   - Consumer UPDATEs to status=sent (with sent_at) on 2xx ingestion-api response.
- *   - Consumer UPDATEs to status=failed (last_error populated, attempts++) on failure.
- *   - Retry scheduler picks up rows where status=failed AND attempts<5.
+ *   - Model\Capture\Outbox inserts the row with status=pending after the order,
+ *     credit memo or cancellation is committed.
+ *   - The cron job `axitrace_deliver` (Model\Delivery\OutboxProcessor) sends pending
+ *     rows and failed rows whose next attempt is due, and marks them sent, failed or
+ *     skipped.
+ *
+ * `state_at_send` says what the row reports: the order state ("processing",
+ * "complete") for a purchase, KIND_CREDITMEMO_PREFIX + id, or KIND_CANCELLATION.
  *
  * @method int|null    getOrderId()
  * @method $this       setOrderId(int $orderId)
@@ -44,7 +48,29 @@ class EventLog extends AbstractModel
     public const STATUS_FAILED  = 'failed';
     public const STATUS_SKIPPED = 'skipped';
 
+    public const TABLE = 'axitrace_event_log';
+
+    public const KIND_CREDITMEMO_PREFIX = 'creditmemo:';
+    public const KIND_CANCELLATION      = 'cancellation';
+
     protected $_eventPrefix = 'axitrace_event_log';
+
+    public function isCancellation(): bool
+    {
+        return (string) $this->getData('state_at_send') === self::KIND_CANCELLATION;
+    }
+
+    /**
+     * The credit memo this row reports, or null for a purchase or a cancellation.
+     */
+    public function creditmemoId(): ?int
+    {
+        $kind = (string) $this->getData('state_at_send');
+
+        return str_starts_with($kind, self::KIND_CREDITMEMO_PREFIX)
+            ? (int) substr($kind, strlen(self::KIND_CREDITMEMO_PREFIX))
+            : null;
+    }
 
     protected function _construct(): void
     {

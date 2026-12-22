@@ -7,26 +7,17 @@ namespace AxiTrace\Tracking\Api;
 use AxiTrace\Tracking\Model\EventLog\EventLog;
 
 /**
- * Read/write access to `axitrace_event_log` rows.
- *
- * Implementations MUST translate UNIQUE constraint violations on event_id_hash
- * into a typed exception so the observer can treat duplicate inserts as a normal
- * "event already enqueued" outcome rather than a hard error.
+ * Read/write access to `axitrace_event_log` rows, the outbox of the module.
+ * New rows are written by Model\Capture\Outbox.
  */
 interface EventLogRepositoryInterface
 {
     /**
-     * Persists a new EventLog row.
+     * Persists a changed EventLog row.
      *
-     * @throws \AxiTrace\Tracking\Exception\DuplicateEventLogException When event_id_hash already exists.
-     * @throws \Magento\Framework\Exception\CouldNotSaveException      On unexpected persistence failure.
+     * @throws \Magento\Framework\Exception\CouldNotSaveException On persistence failure.
      */
     public function save(EventLog $row): EventLog;
-
-    /**
-     * Loads a row by entity_id, or returns null if not found.
-     */
-    public function findById(int $entityId): ?EventLog;
 
     /**
      * Loads a row by event_id_hash, or returns null if not found.
@@ -39,9 +30,18 @@ interface EventLogRepositoryInterface
     public function findLastSuccess(): ?EventLog;
 
     /**
-     * Returns up to $limit rows where status=failed AND attempts<$maxAttempts.
+     * Rows to send now, purchases before refunds, oldest first: every pending row, and every failed row
+     * whose waiting time is over (15 minutes after the first failure, doubled each time,
+     * at most 6 hours). With $everything the waiting time does not count. Rows older than 7 days are not sent any more: ad platforms
+     * refuse such old purchases.
      *
      * @return EventLog[]
      */
-    public function findRetryable(int $limit, int $maxAttempts = 5): array;
+    public function findDeliverable(int $limit, bool $everything = false): array;
+
+    /**
+     * The oldest row of the last 7 days that was not sent for longer than $minutes,
+     * for the StatusIndicator UI; null when nothing is stuck.
+     */
+    public function findOldestStuck(int $minutes): ?EventLog;
 }

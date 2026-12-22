@@ -11,19 +11,20 @@ namespace AxiTrace\Tracking\Model\Consent;
  * Deliberately framework-free: no Magento class is referenced here, so every
  * branch is unit-testable without a Magento installation. The Magento-specific
  * reads (the `web/cookie/cookie_restriction` flag, the cookie, the area code and
- * the website id) stay in OrderStateTransitionObserver, which is the only
- * request-scoped point of the purchase dispatch flow.
+ * the website id) stay in RequestConsentReader, which runs while the order is placed,
+ * in the shopper's own request.
  *
  * The rules, in order:
  *   1. Cookie Restriction Mode off  -> no consent state at all (null). The shop
  *      asks for no consent, so the workspace consent policy in AxiTrace decides.
- *   2. Outside the `frontend` area  -> no consent state at all (null). An admin
- *      invoice, a payment webhook or a cron run carries no buyer cookies, so
- *      "cookie absent" proves nothing there. Never `denied` in those contexts.
- *   3. Frontend, restriction on, cookie carries a truthy entry for the current
- *      website -> `granted`.
- *   4. Frontend, restriction on, no cookie or no truthy entry for this website
- *      -> `denied`.
+ *   2. Not the shopper's browser    -> no consent state at all (null). An admin
+ *      order, a payment webhook, a cron run or another system's API call carries no
+ *      buyer cookies, so "cookie absent" proves nothing there. Never `denied` in
+ *      those contexts.
+ *   3. Shopper's browser, restriction on, cookie carries a truthy entry for the
+ *      current website -> `granted`.
+ *   4. Shopper's browser, restriction on, no cookie or no truthy entry for this
+ *      website -> `denied`.
  *
  * Cookie shape: Magento writes `user_allowed_save_cookie` as a JSON object keyed
  * by website id, e.g. {"1":1}, and `Magento\Cookie\Helper\Cookie` reads it the
@@ -41,9 +42,6 @@ class CookieRestrictionConsentResolver
     /** The cookie Magento sets when the visitor clicks "Allow Cookies". */
     public const COOKIE_NAME = 'user_allowed_save_cookie';
 
-    /** The only Magento area where a missing cookie is evidence of a refusal. */
-    public const AREA_FRONTEND = 'frontend';
-
     /** Magento system config path of the Cookie Restriction Mode flag. */
     public const XML_PATH_COOKIE_RESTRICTION = 'web/cookie/cookie_restriction';
 
@@ -57,7 +55,7 @@ class CookieRestrictionConsentResolver
     /**
      * @param bool        $restrictionEnabled Value of `web/cookie/cookie_restriction` for this store.
      * @param string|null $cookieValue        Raw `user_allowed_save_cookie` value, or null when absent.
-     * @param string|null $areaCode           Current Magento area code, or null when it is not set.
+     * @param bool        $shopperRequest     True when the request comes from the shopper's own browser.
      * @param int         $websiteId          Website id the order belongs to.
      *
      * @return string|null `granted`, `denied`, or null for "this request states nothing".
@@ -65,14 +63,14 @@ class CookieRestrictionConsentResolver
     public function resolve(
         bool $restrictionEnabled,
         ?string $cookieValue,
-        ?string $areaCode,
+        bool $shopperRequest,
         int $websiteId
     ): ?string {
         if (!$restrictionEnabled) {
             return null;
         }
 
-        if ($areaCode !== self::AREA_FRONTEND) {
+        if (!$shopperRequest) {
             return null;
         }
 

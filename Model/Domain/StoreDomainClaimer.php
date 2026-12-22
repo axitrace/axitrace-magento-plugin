@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace AxiTrace\Tracking\Model\Domain;
 
+use AxiTrace\Tracking\Model\HttpClient\SingleResponse;
 use AxiTrace\Tracking\Model\Normalizer\OrderEventNormalizer;
-use Magento\Framework\App\State;
+use AxiTrace\Tracking\Model\Panel\PanelUrl;
+use AxiTrace\Tracking\Model\Relay\Core\RelayCredentials;
+use AxiTrace\Tracking\Model\Relay\RelayBootstrap;
+use AxiTrace\Tracking\Model\Relay\RelayCredentialStore;
 use Magento\Framework\HTTP\Client\CurlFactory;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use Psr\Log\LoggerInterface;
@@ -21,26 +25,21 @@ use Psr\Log\LoggerInterface;
  * Flow: one POST https://axitrace.com/api/public/store-domains/claim per public key
  * with the hosts of its store views (plus the secret key as HTTP Basic when set).
  * AxiTrace then fetches /axitrace/domain/proof on each host (Controller\Domain\Proof).
- * The claim URL is fixed: it is never the ingestion API base URL, whose host
- * (stat.axitrace.com) does not serve /api. The only exception is a developer
- * override for a local AxiTrace (see claimUrl()), honoured only while Magento
- * runs in developer mode; production and default mode always use axitrace.com.
+ * The claim goes to the panel (PanelUrl), never to the ingestion API base URL.
  *
  * Runs on save of the AxiTrace configuration section, once a day from cron, on the
  * first cron run after install or upgrade when nothing is stored yet, and from the
- * "Verify store domain" button. Never throws: every failure is stored for the
- * status shown in the configuration and logged.
+ * "Verify store domain" button. A failed claim is stored for the status shown in the
+ * configuration and logged; the callers run it through FailureGuard.
+ *
+ * With the secret key set, the claim also carries the installation's relay key
+ * (`relay_key`, Model/Relay); AxiTrace keeps it pending until the proof serves its
+ * fingerprint, then the shop-domain relay is trusted. Freshly generated relay
+ * credentials make the 15-minute cron claim once more, so the key arrives soon.
  */
 class StoreDomainClaimer
 {
-    public const CLAIM_URL = 'https://axitrace.com/api/public/store-domains/claim';
     public const CLAIM_PATH = '/api/public/store-domains/claim';
-
-    /**
-     * Environment variable with the base URL of a local AxiTrace panel
-     * (e.g. http://velitrack-admin:8000), read only in developer mode.
-     */
-    public const ENV_DEV_ADMIN_BASE_URL = 'AXITRACE_DEV_ADMIN_BASE_URL';
 
     private const MAX_HOSTS_PER_CLAIM     = 10;
     private const CONNECT_TIMEOUT_SECONDS = 5;
@@ -52,42 +51,29 @@ class StoreDomainClaimer
         private readonly CurlFactory $curlFactory,
         private readonly DateTime $dateTime,
         private readonly LoggerInterface $logger,
-        private readonly State $appState,
+        private readonly PanelUrl $panelUrl,
+        private readonly RelayBootstrap $relay,
+        private readonly RelayCredentialStore $relayCredentials,
     ) {
     }
 
     /**
-     * The claim endpoint: always https://axitrace.com, except in developer mode
-     * when AXITRACE_DEV_ADMIN_BASE_URL holds a bare http(s) origin (no path,
-     * query or whitespace), which then replaces https://axitrace.com. A store in
-     * production or default mode never reads the variable.
-     */
-    public function claimUrl(): string
-    {
-        if ($this->appState->getMode() !== State::MODE_DEVELOPER) {
-            return self::CLAIM_URL;
-        }
-
-        $override = getenv(self::ENV_DEV_ADMIN_BASE_URL);
-        if (!is_string($override)) {
-            return self::CLAIM_URL;
-        }
-        $override = rtrim(trim($override), '/');
-        if (preg_match('~^https?://[^\s/?#]+$~i', $override) !== 1) {
-            return self::CLAIM_URL;
-        }
-
-        return $override . self::CLAIM_PATH;
-    }
-
-    /**
-     * Claims only when no claim outcome was ever stored (install or upgrade).
+     * Claims only when no claim outcome was ever stored (install or upgrade), or
+     * when the relay key generated since then has not travelled in a claim yet.
      */
     public function claimIfNeverClaimed(): void
     {
-        if ($this->statusStore->load() === null) {
+        if ($this->statusStore->load() === null || ($this->relayCredentials->isClaimPending() && $this->hasSecretKey())) {
             $this->claim();
         }
+    }
+
+    /**
+     * AxiTrace takes the relay key only from a claim signed with the secret key.
+     */
+    private function hasSecretKey(): bool
+    {
+        return array_filter(array_column($this->storeHosts->groupsByPublicKey(), 'secret_key')) !== [];
     }
 
     /**
@@ -102,19 +88,25 @@ class StoreDomainClaimer
             return $this->store([], 'no_public_key');
         }
 
+        $relay = $this->relay->provision();
         $previous = $this->statusStore->load();
         $hosts = [];
         $error = null;
+        $relayKeySent = false;
         foreach ($groups as $publicKey => $group) {
             foreach (array_chunk($group['hosts'], self::MAX_HOSTS_PER_CLAIM) as $chunk) {
-                $outcome = $this->post((string) $publicKey, $group['secret_key'], $chunk);
+                $outcome = $this->post((string) $publicKey, $group['secret_key'], $chunk, $relay);
                 if ($outcome['error'] !== null) {
                     $error ??= $outcome['error'];
                     $hosts = array_merge($hosts, self::previousEntries($previous, $chunk));
                     continue;
                 }
+                $relayKeySent = $relayKeySent || ($relay !== null && $group['secret_key'] !== '');
                 $hosts = array_merge($hosts, $outcome['hosts']);
             }
+        }
+        if ($relayKeySent && $error === null) {
+            $this->relayCredentials->markClaimed();
         }
 
         return $this->store($hosts, $error);
@@ -124,13 +116,14 @@ class StoreDomainClaimer
      * @param list<string> $hosts
      * @return array{hosts: list<array{host: string, status: string, reason: string|null, browser_events_rejected: bool}>, error: string|null}
      */
-    private function post(string $publicKey, string $secretKey, array $hosts): array
+    private function post(string $publicKey, string $secretKey, array $hosts, ?RelayCredentials $relay): array
     {
         $curl = $this->curlFactory->create();
         $curl->setOption(CURLOPT_CONNECTTIMEOUT, self::CONNECT_TIMEOUT_SECONDS);
         $curl->setOption(CURLOPT_TIMEOUT, self::REQUEST_TIMEOUT_SECONDS);
         $curl->setOption(CURLOPT_RETURNTRANSFER, true);
         $curl->setOption(CURLOPT_FAILONERROR, false);
+        SingleResponse::enforce($curl);
         $curl->addHeader('Content-Type', 'application/json');
         $curl->addHeader('Accept', 'application/json');
         $curl->addHeader('User-Agent', 'AxiTrace-Magento/' . OrderEventNormalizer::PLUGIN_VERSION);
@@ -138,16 +131,21 @@ class StoreDomainClaimer
             $curl->addHeader('Authorization', 'Basic ' . base64_encode($secretKey . ':'));
         }
 
-        $body = (string) json_encode([
+        $payload = [
             'public_key' => $publicKey,
             'platform'   => DomainProof::PLATFORM,
             'hosts'      => $hosts,
-        ], JSON_UNESCAPED_SLASHES);
+        ];
+        if ($secretKey !== '' && $relay !== null) {
+            // Accepted by AxiTrace only in a claim authenticated with the secret key.
+            $payload['relay_key'] = $relay->key;
+        }
+        $body = (string) json_encode($payload, JSON_UNESCAPED_SLASHES);
 
         try {
-            $curl->post($this->claimUrl(), $body);
+            $curl->post($this->panelUrl->to(self::CLAIM_PATH), $body);
         } catch (\Throwable $e) {
-            $this->logger->error('AxiTrace store domain claim: AxiTrace could not be reached: ' . $e->getMessage());
+            $this->logger->error('AxiTrace store domain claim: AxiTrace could not be reached: ' . $e::class . ': ' . $e->getMessage());
 
             return ['hosts' => [], 'error' => 'unreachable'];
         }

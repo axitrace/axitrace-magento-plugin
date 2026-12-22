@@ -7,6 +7,8 @@ namespace AxiTrace\Tracking\Controller\Domain;
 use AxiTrace\Tracking\Model\Config\ModuleConfig;
 use AxiTrace\Tracking\Model\Domain\DomainProof;
 use AxiTrace\Tracking\Model\Domain\StoreHosts;
+use AxiTrace\Tracking\Model\Relay\RelayCredentialStore;
+use AxiTrace\Tracking\Model\Safety\FailureGuard;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\Controller\Result\Json;
@@ -25,6 +27,9 @@ use Magento\Store\Model\StoreManagerInterface;
  * The signature uses the host AxiTrace claimed: the request host when it is one
  * of this store view's base URL hosts, otherwise the secure base URL host (for a
  * request that reached the store through a redirect).
+ *
+ * A signed answer also carries `relay_key_fp`, the fingerprint of the stored relay
+ * key (never the key), so AxiTrace can activate the key the claim sent.
  */
 class Proof implements HttpGetActionInterface
 {
@@ -33,19 +38,17 @@ class Proof implements HttpGetActionInterface
         private readonly JsonFactory $jsonFactory,
         private readonly StoreManagerInterface $storeManager,
         private readonly ModuleConfig $config,
+        private readonly RelayCredentialStore $relayCredentials,
+        private readonly FailureGuard $guard,
     ) {
     }
 
     public function execute(): Json
     {
-        $store = $this->storeManager->getStore();
-        $storeId = (int) $store->getId();
-
-        $answer = DomainProof::answer(
-            (string) $this->request->getQueryValue('nonce', ''),
-            trim($this->config->getWorkspacePublicKey($storeId)),
-            $this->config->getDomainProofSecretKey($storeId),
-            $store instanceof Store ? $this->claimedHost($store) : ''
+        $answer = $this->guard->run(
+            'answering the store domain proof',
+            fn (): array => $this->answer(),
+            ['status' => 503, 'body' => ['error' => 'proof_failed']]
         );
 
         $result = $this->jsonFactory->create();
@@ -57,6 +60,23 @@ class Proof implements HttpGetActionInterface
         $result->setData($answer['body']);
 
         return $result;
+    }
+
+    /**
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function answer(): array
+    {
+        $store = $this->storeManager->getStore();
+        $storeId = (int) $store->getId();
+
+        return DomainProof::answer(
+            (string) $this->request->getQueryValue('nonce', ''),
+            trim($this->config->getWorkspacePublicKey($storeId)),
+            $this->config->getDomainProofSecretKey($storeId),
+            $store instanceof Store ? $this->claimedHost($store) : '',
+            $this->relayCredentials->load()?->fingerprint() ?? ''
+        );
     }
 
     private function claimedHost(Store $store): string

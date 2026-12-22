@@ -1,15 +1,12 @@
 <?xml version="1.0"?>
 <!--
-    Module crontab entries.
+    `axitrace_deliver` (every minute) sends the purchases, refunds and cancellations
+    recorded in axitrace_event_log. A failed one is tried again after 15 minutes, then
+    after twice as long each time (at most 6 hours), for 7 days. While AxiTrace does not answer, a run
+    ends after one request.
 
-    `axitrace_consumer_runner` (every minute) spawns the consumer briefly with
-    a 100-message cap so it processes the queue and exits — Magento cron then
-    relaunches on the next tick. This is the standard cron-driven consumer
-    pattern recommended for installs without a supervisor.
-
-    `axitrace_retry_failed` (every 15 minutes) re-publishes failed events
-    (status=failed, attempts<5) into the queue. Failures past 5 attempts are
-    left as-is; the admin StatusIndicator surfaces them as a red dot.
+    `axitrace_reconcile` (every 15 minutes) records paid orders, credit memos and
+    cancellations whose capture failed.
 
     `axitrace_claim_store_domain` (daily) asks AxiTrace to verify the storefront
     hosts again; `axitrace_claim_store_domain_first` (every 15 minutes) claims only
@@ -17,31 +14,26 @@
 -->
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Cron:etc/crontab.xsd">
-
     <group id="default">
-        <job name="axitrace_consumer_runner"
-             instance="Magento\MessageQueue\Model\Cron\ConsumersRunner"
-             method="run">
+        <job name="axitrace_deliver"
+             instance="AxiTrace\Tracking\Cron\DeliverOutbox"
+             method="execute">
             <schedule>* * * * *</schedule>
         </job>
-
-        <job name="axitrace_retry_failed"
-             instance="AxiTrace\Tracking\Model\EventLog\RetryFailedScheduler"
-             method="execute">
+        <job name="axitrace_reconcile"
+             instance="AxiTrace\Tracking\Cron\DeliverOutbox"
+             method="reconcile">
             <schedule>*/15 * * * *</schedule>
         </job>
-
         <job name="axitrace_claim_store_domain"
              instance="AxiTrace\Tracking\Cron\ClaimStoreDomain"
              method="execute">
             <schedule>23 3 * * *</schedule>
         </job>
-
         <job name="axitrace_claim_store_domain_first"
              instance="AxiTrace\Tracking\Cron\ClaimStoreDomain"
              method="executeIfNeverClaimed">
             <schedule>*/15 * * * *</schedule>
         </job>
     </group>
-
 </config>

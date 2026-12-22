@@ -11,11 +11,12 @@ that processes the forwarded events on
 [axitrace.com](https://axitrace.com/pricing/) (Stripe). There is no module-level
 licence check or API call back to AxiTrace for billing purposes.
 
-- **Magento Open Source**: 2.4.6 / 2.4.7 / 2.4.8
-- **Adobe Commerce** (on-prem): same versions
-- **PHP**: 8.1 / 8.2 / 8.3 / 8.4 (per Magento version matrix)
-- **Themes**: Luma (default), Hyva via the separate
-  [`axitrace/module-tracking-hyva`](https://packagist.org/packages/axitrace/module-tracking-hyva) package
+- **Magento Open Source / Adobe Commerce** (on-prem): 2.4.6 or newer
+- **PHP**: 8.1 - 8.4 (whichever your Magento version supports)
+- **Themes**: Luma and Hyva, any version, with this one package. From 0.6.0 the
+  separate `axitrace/module-tracking-hyva` package is not needed any more.
+- **Not supported**: two orders with the same order number in one shop (custom numbering
+  per store view); only the first one is reported, the log names the other.
 - **Not supported**: Adobe Commerce as Cloud Service (ACCS) - uses App Builder,
   not PHP modules.
 
@@ -23,23 +24,86 @@ licence check or API call back to AxiTrace for billing purposes.
 
 ## Install (Composer - recommended)
 
-```bash
-composer require axitrace/module-tracking
-# Hyva users:
-composer require axitrace/module-tracking-hyva
+Run it on the server, from the Magento root, as the user that owns the Magento files.
+Try it on a staging copy first, and take a database and code backup.
 
-bin/magento module:enable AxiTrace_Tracking Hyva_AxiTraceTracking
+```bash
+bin/magento maintenance:enable
+composer require --update-no-dev axitrace/module-tracking:^0.6
+bin/magento module:enable AxiTrace_Tracking
 bin/magento setup:upgrade
-bin/magento cache:clean
+bin/magento setup:di:compile
+bin/magento setup:static-content:deploy -f
+bin/magento cache:flush
+bin/magento maintenance:disable
 ```
 
-## Install (ZIP - for hosts without Composer access)
+- `--update-no-dev` keeps development packages off a production server. Leave it out
+  where they are installed on purpose.
+- `setup:di:compile` and `setup:static-content:deploy` are for **production** mode
+  (`bin/magento deploy:mode:show`). Skipping them there breaks the shop, not only this
+  module. In developer mode skip both. If your deployment passes a language list to
+  `setup:static-content:deploy`, pass the same one; without it Magento builds every
+  language the store and its admins use.
+- Behind Varnish, LiteSpeed (LiteMage), Fastly or Cloudflare purge that cache as well.
+  If PHP runs with `opcache.validate_timestamps=0`, reload PHP-FPM.
+- If your deployment builds the code elsewhere (CI, Adobe Commerce Cloud), commit
+  `composer.json`, `composer.lock` and `app/etc/config.php` and run your normal deploy.
+- Magento's system cron must be running: it sends the purchases
+  (`bin/magento cron:install` sets it up).
 
-1. Download the latest ZIP from
-   [axitrace.com/downloads/axitrace-magento-plugin-latest.zip](https://axitrace.com/downloads/axitrace-magento-plugin-latest.zip).
-2. Unzip into `app/code/AxiTrace/Tracking` (and `Hyva/AxiTraceTracking` if you
-   need Hyva support).
-3. Run the same `module:enable` / `setup:upgrade` / `cache:clean` sequence.
+## Install (ZIP - without Composer access)
+
+1. Download
+   [axitrace-magento-plugin-latest.zip](https://axitrace.com/downloads/axitrace-magento-plugin-latest.zip).
+2. Unzip it into `app/code/AxiTrace/Tracking`, so that
+   `app/code/AxiTrace/Tracking/registration.php` exists.
+3. Run the same commands as above without the `composer require` line.
+
+Use one of the two ways, never both: with the package in `vendor/` and in `app/code/`
+Magento stops with "Module 'AxiTrace_Tracking' ... has been already defined".
+
+## Update
+
+```bash
+bin/magento maintenance:enable
+composer update --no-dev axitrace/module-tracking axitrace/module-tracking-hyva
+bin/magento module:enable AxiTrace_Tracking
+bin/magento setup:upgrade
+bin/magento setup:di:compile
+bin/magento setup:static-content:deploy -f
+bin/magento cache:flush
+bin/magento maintenance:disable
+```
+
+`module:enable` changes nothing on a module that is on, but it clears the old compiled code,
+so the new version never runs with it. `composer update` stays inside the version range of your `composer.json`. From 0.5 or
+older run `composer require --update-no-dev axitrace/module-tracking:^0.6` instead; with
+the Hyva package installed add `axitrace/module-tracking-hyva:^0.2` to the same command.
+ZIP installs: replace the whole `app/code/AxiTrace/Tracking` directory, do not copy over it.
+
+## Turn off and uninstall
+
+Turning tracking off needs no command: set **Enable AxiTrace tracking** to **No** and
+save. To take the module out:
+
+```bash
+bin/magento maintenance:enable
+bin/magento module:disable AxiTrace_Tracking        # with the Hyva package: also Hyva_AxiTraceTracking
+bin/magento setup:upgrade
+composer remove --update-no-dev axitrace/module-tracking   # with the Hyva package: also axitrace/module-tracking-hyva
+                                                           # ZIP: delete app/code/AxiTrace/Tracking
+bin/magento setup:di:compile
+bin/magento setup:static-content:deploy -f
+bin/magento cache:flush
+bin/magento maintenance:disable
+```
+
+Keep that order: `setup:upgrade` drops the module's table `axitrace_event_log` and its column
+`sales_order.axitrace_browser_identity` only while the module's files are still there and the
+module is off. For the same reason do not run `setup:upgrade` with the module disabled only
+for a while: what waits to be sent would be gone. Orders themselves are never touched. The
+settings (`axitrace/*` in `core_config_data`) stay for a later installation.
 
 ## Install (Adobe Commerce Marketplace)
 
@@ -53,42 +117,43 @@ to install with the Marketplace authentication keys from
 
 ## Configure (under 5 minutes)
 
-1. **Get your workspace public key**: sign in at
-   [axitrace.com/dashboard](https://axitrace.com/admin). Each workspace has
-   a `pk_live_...` / `pk_test_...` key. Copy it.
-2. **Open the Magento admin** → **Stores → Configuration → AxiTrace**.
-3. **Enable AxiTrace tracking**: set to **Yes**.
-4. **Paste your workspace public key**. The field is encrypted at rest.
-5. *(Optional)* **Auto-Detect Domain**: if you have a verified custom tracking
-   domain on AxiTrace, click the button to populate it. Otherwise leave blank
-   to use the default (`stat.axitrace.com`).
-6. **Test Connection**: the button issues an AJAX request to AxiTrace and
-   shows a coloured status. Green means you're connected.
-7. **Save Config**.
-8. **Place a test order** in your storefront. Within 1-2 minutes, the Status
-   indicator turns green ("last event N minutes ago") and AxiTrace's dashboard
-   shows the order on the events feed.
+1. **Copy your workspace public key** (`pk_live_...`): sign in at
+   [axitrace.com/admin](https://axitrace.com/admin), open the workspace, then
+   **Workspace settings > Tracking & domains > Container Information**.
+2. In the Magento admin open **Stores > Configuration > AxiTrace**.
+3. Set **Enable AxiTrace tracking** to **Yes**. It is **No** after the installation, and
+   until it is Yes nothing is tracked.
+4. Paste the **Workspace public key**. It is encrypted at rest.
+5. *(Optional)* **Auto-Detect Domain** fills in the tracking domain that is live in your
+   workspace. No domain yet is fine: the default (`stat.axitrace.com`) is used.
+6. **Test Connection** checks the key in the field (or the saved one) and that your
+   server reaches AxiTrace.
+7. **Save Config**. Nothing you typed counts before that.
+8. **Place a test order.** AxiTrace gets it when the order reaches `processing` or
+   `complete` (an order with an offline payment such as bank transfer or cash on
+   delivery: when you invoice it), within about 2 minutes. The status in the
+   configuration then says when the last event was sent.
 
 ## What it captures
 
 | Event | Source |
 |-------|--------|
-| `transaction.charge` | `sales_order_save_after` observer fires on the first state transition into `processing`. Idempotent via `axitrace_event_log` UNIQUE constraint. |
-| `view_content` | Storefront pixel on PDP (Luma + Hyva) |
+| `transaction.charge` | The order reaches `processing` or `complete` (also straight from `new`: a zero total, a virtual order invoiced and closed at once). Sent once per order, by cron, never from the browser. |
+| `product.view` | Storefront pixel on the product page |
 | `view_category` | Storefront pixel on category page |
-| `product.addToCart` | Storefront pixel via Magento cart events |
-| `begin_checkout` | Storefront pixel on the checkout page, with cart value/currency/item count. Off by default - enable "Checkout started events". |
-| `add_payment_info` | Storefront pixel, best-effort, when the customer reaches the payment step. Off by default - enable "Add payment info events". |
+| `product.addToCart` | Storefront pixel: what Magento's own cart gained. It does not depend on the theme's button, so AJAX carts and quick-buy extensions count too, and a refused add does not. |
+| `begin_checkout` | Storefront pixel on the checkout page, with cart value/currency/item count. |
+| `add_payment_info` | Storefront pixel, best-effort, when the customer reaches the payment step. |
 | `page.view` | Off by default (high volume) |
-| `transaction.refund` (credit memo) | `sales_order_creditmemo_save_after` observer. Sent only when the AxiTrace secret key is set. |
-| `transaction.refund` (cancellation) | `order_cancel_after` observer, sent with `isCancellation = true`. Sent only when the AxiTrace secret key is set. |
+| `transaction.refund` (credit memo) | A saved credit memo, partial or full. Sent only when the AxiTrace secret key is set. |
+| `transaction.refund` (cancellation) | A cancelled order that was already sent as a purchase, sent with `isCancellation = true`. Sent only when the AxiTrace secret key is set. |
 
 PII (email, phone) is forwarded in **plain text** server-to-server; Facebook's
 PHP SDK and TikTok's API hash internally per their requirements.
 
 ### Linking the purchase to the shopper
 
-The purchase is sent from the queue consumer, long after the shopper's request is
+The purchase is sent by cron, long after the shopper's request is
 gone. So when the order is placed, a `sales_order_place_after` observer stores the
 shopper's browser identity on the order, in the `sales_order.axitrace_browser_identity`
 column (added by `setup:upgrade`):
@@ -137,44 +202,73 @@ and a product identifier `magento:<product id>` (the simple product of a configu
 line), whether or not the key is set. If AxiTrace rejects the key, the purchase is
 sent again without costs and the error is written to `var/log/axitrace.log`.
 
+### Cookie consent
+
+With Magento's **Cookie Restriction Mode** on, the module notes the shopper's decision in
+the request that places the order and the purchase carries it: `granted` when the shopper
+allowed cookies on this website, `denied` when not. AxiTrace stores a denied purchase for
+your revenue reports, strips the advertising identifiers and forwards it to no ad
+platform. With the mode off, and for orders not placed in the shopper's browser (admin,
+API, ERP), the purchase carries no consent state. Magento's cookie is the only one read
+here: the decision made in a third-party banner reaches the browser events, not the
+purchase, unless that banner also sets Magento's cookie.
+
+## What happens when something goes wrong
+
+The shop comes first. Every entry point of the module (page blocks, observers, routes,
+cron, admin blocks) catches every error of ours, logs it to `var/log/axitrace.log` and lets
+Magento carry on. In particular:
+
+- No request of a shopper waits for AxiTrace. Placing an order only writes one row to a
+  table of ours, **after** Magento has committed the order. Cron sends it later.
+- That write is not part of the order's transaction, so it can neither roll the order back
+  nor lock it.
+- When the row cannot be written (table missing before `setup:upgrade`, database error),
+  a cron job finds the order, credit memo or cancellation in the following 3 days and
+  records it. That covers orders placed since tracking is on with this version.
+- When AxiTrace is down, cron tries again for 7 days, less and less often (at least
+  every 6 hours). Older purchases are not sent: ad platforms refuse them.
+
+Not supported: Adobe Commerce with a separate database for sales (split database, which Adobe has
+deprecated). The shop works there, but no purchase is recorded.
+
+What the module cannot protect against is an incomplete deployment: new code without
+`setup:di:compile` in production mode stops any Magento shop. Hence the full command
+sequence above, inside maintenance mode.
+
 ## Operations
 
 ### Logs
-
-All module activity logs to a dedicated file:
 
 ```
 var/log/axitrace.log
 ```
 
-Critical events (`->critical()`) also flow through Magento's central log so
-they are picked up by any monolog-based alert pipeline.
+If that file is not writable the messages go to PHP's error log.
 
-### Idempotency table
+### Event table
 
-The module ships its own table `axitrace_event_log` (declared via
-`etc/db_schema.xml`):
+`axitrace_event_log` holds one row per purchase, credit memo and cancellation:
 
 | column | purpose |
 |--------|---------|
-| `event_id_hash` | UUID v5 from `magento_order:{increment_id}`; UNIQUE - blocks double-fire on async payment auto-invoice flows |
-| `status` | `pending`, `sent`, `failed`, `skipped` |
-| `attempts` | retry counter - capped at 5 by the retry cron |
-| `last_error` | truncated error from ingestion-api |
+| `event_id_hash` | UNIQUE id of the purchase or refund: it is recorded once |
+| `state_at_send` | the order state of a purchase, or `creditmemo:<id>` / `cancellation` |
+| `status` | `pending`, `sent`, `failed` (will be tried again), `skipped` |
+| `attempts` | how many times it was tried |
+| `last_error` | the last answer, shortened |
 
-You can inspect it via any DB client; nothing in it should ever be PII.
+It holds no personal data.
 
 ### Cron jobs
 
-Two cron jobs are registered (`etc/crontab.xml`):
+All in Magento's `default` group (`etc/crontab.xml`):
 
 | name | schedule | what |
 |------|----------|------|
-| `axitrace_consumer_runner` | every minute | spawns the `axitrace_order_consumer` for up to 100 messages |
-| `axitrace_retry_failed` | every 15 minutes | re-publishes `axitrace_event_log` rows with `status=failed` and `attempts<5` |
-
-If Magento cron is healthy (`bin/magento cron:run` runs every minute via system
-cron), the module needs zero ops intervention.
+| `axitrace_deliver` | every minute | sends waiting and due failed rows |
+| `axitrace_reconcile` | every 15 minutes | records orders, refunds and cancellations whose row could not be written |
+| `axitrace_claim_store_domain`, `axitrace_claim_store_domain_first` | daily, after install | store domain verification |
 
 ### Manual retry
 
@@ -182,18 +276,22 @@ cron), the module needs zero ops intervention.
 bin/magento axitrace:retry-failed
 ```
 
-Equivalent effect to one tick of the retry cron - useful after an
-ingestion-api incident.
+Sends everything of the last 7 days that is waiting or failed now, without waiting for its
+next turn.
 
 ## Troubleshooting
 
+The status in **Stores > Configuration > AxiTrace** names the most common causes: no key,
+tracking switched off, cron not running, the last error.
+
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| `axitrace_event_log` empty after placing an order | Module disabled, or the order didn't transition to `processing` | Enable in config; verify the payment method auto-invoices |
-| Rows stuck in `pending` | Magento cron not running | `bin/magento cron:run --group=default` once; install system cron |
-| Rows stuck in `failed` with `connection timed out` | Outbound network blocked from your hosting | Allowlist `api.axitrace.com:443` |
-| Hyva storefront fires no events | Hyva compat package not installed | `composer require axitrace/module-tracking-hyva` + `setup:upgrade` |
-| Hyva CSP errors in browser console | Hyva FPC + block_html cache stale | `bin/magento cache:flush full_page block_html` |
+| Nothing at all arrives | Enable is still **No**, or Save Config was not clicked | Set it to Yes, save, flush the cache |
+| No `window.axitraceConfig` in the page source | Page cache from before the setup | `bin/magento cache:flush`, then purge Varnish / LiteMage / CDN |
+| No row in `axitrace_event_log` after an order | The order is still `new` or `pending_payment` | Invoice it, or wait for the payment |
+| Rows stay `pending` | Magento's system cron does not run | `bin/magento cron:install`, check with `crontab -l` |
+| Rows `failed` with a network error | The hosting blocks outgoing requests | Allow `stat.axitrace.com:443` |
+| Page views arrive, purchases do not (or the reverse) | They take different ways: browser and server | Check the status, then `var/log/axitrace.log` |
 
 ## Reporting issues
 

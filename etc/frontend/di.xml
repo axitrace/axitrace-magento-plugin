@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!--
+    Storefront router of the shop-domain relay (Controller/Relay/Router.php).
+
+    Sort order 15 runs it before the URL rewrite router (20) and the standard router
+    (30). It matches only a request to a store view's home URL that carries the
+    installation's relay query parameter (/?<param>=c|s|l|k) and returns null for
+    every other request, which then reaches the next router untouched.
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+
+    <type name="Magento\Framework\App\RouterList">
+        <arguments>
+            <argument name="routerList" xsi:type="array">
+                <item name="axitrace_relay" xsi:type="array">
+                    <item name="class" xsi:type="string">AxiTrace\Tracking\Controller\Relay\Router</item>
+                    <item name="disable" xsi:type="boolean">false</item>
+                    <item name="sortOrder" xsi:type="string">15</item>
+                </item>
+            </argument>
+        </arguments>
+    </type>
+
+</config>

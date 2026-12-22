@@ -10,7 +10,8 @@ use Magento\Framework\View\Element\Block\ArgumentInterface;
 use Magento\Store\Model\StoreManagerInterface;
 
 /**
- * Exposes the current product on PDP for view_content events.
+ * Exposes the current product on PDP for view_content events. Block\Pixel reads it
+ * through FailureGuard: a price plugin that throws costs this context, not the page.
  */
 class ProductContext implements ArgumentInterface
 {
@@ -30,18 +31,12 @@ class ProductContext implements ArgumentInterface
             return [];
         }
 
-        try {
-            $currency = (string) $this->storeManager->getStore()->getCurrentCurrencyCode();
-        } catch (\Throwable) {
-            $currency = 'USD';
-        }
-
         return [
             'productId' => (string) $product->getId(),
             'sku'       => (string) $product->getSku(),
             'name'      => (string) $product->getName(),
             'price'     => (float) $product->getFinalPrice(),
-            'currency'  => $currency,
+            'currency'  => (string) $this->storeManager->getStore()->getCurrentCurrencyCode(),
         ];
     }
 }

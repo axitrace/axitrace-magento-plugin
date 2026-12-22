@@ -11,9 +11,8 @@ use Magento\Framework\Data\Form\Element\AbstractElement;
 /**
  * Renders the "Auto-Detect Domain" button in the AxiTrace system config form.
  *
- * On click, calls the admin AutoDetectDomain controller which forwards the
- * workspace_public_key to /api/public/workspace/tracking-domain on event-worker
- * and populates the tracking_domain field with the returned value.
+ * On click, asks the same admin controller as "Test Connection" and fills the
+ * tracking_domain field when the workspace has its own tracking domain.
  */
 class AutoDetectDomainButton extends Field
 {
@@ -34,7 +33,10 @@ class AutoDetectDomainButton extends Field
         $this->addData([
             'button_label' => __('Auto-Detect Domain'),
             'html_id'      => $element->getHtmlId(),
-            'ajax_url'     => $this->getUrl('axitrace/system/autodetectdomain'),
+            'ajax_url'     => $this->getUrl('axitrace/system/testconnection', array_filter([
+                'website' => (string) $this->getRequest()->getParam('website', ''),
+                'store'   => (string) $this->getRequest()->getParam('store', ''),
+            ])),
         ]);
 
         return $this->_toHtml();

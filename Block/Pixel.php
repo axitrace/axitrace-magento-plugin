@@ -4,73 +4,65 @@ declare(strict_types=1);
 
 namespace AxiTrace\Tracking\Block;
 
-use AxiTrace\Tracking\Model\Config\ModuleConfig;
-use Magento\Framework\View\Element\Template;
+use AxiTrace\Tracking\Model\Safety\FailureGuard;
+use AxiTrace\Tracking\ViewModel\CategoryContext;
+use AxiTrace\Tracking\ViewModel\CheckoutContext;
+use AxiTrace\Tracking\ViewModel\ProductContext;
+use AxiTrace\Tracking\ViewModel\StorefrontConfig;
 use Magento\Framework\View\Element\Template\Context;
-use Magento\Store\Model\StoreManagerInterface;
 
 /**
- * Storefront block that powers `pixel.phtml`.
+ * Storefront block behind `storefront/pixel.phtml`, on Luma and Hyva alike.
  *
- * Reads ModuleConfig and the current store id so the template can render
- * window.axitraceConfig with the live values. The actual SDK load is a
- * `<script defer src=...>` in pixel.phtml — this block only supplies the data.
+ * The view models are generated proxies (etc/di.xml) and not layout arguments: Magento
+ * builds layout arguments while it assembles the page, where an error of ours would be a
+ * failed page. A page context that cannot be read costs that context only: the pixel
+ * still loads and tracks the rest.
  */
-class Pixel extends Template
+class Pixel extends GuardedTemplate
 {
+    /**
+     * @param array<string, mixed> $data
+     */
     public function __construct(
         Context $context,
-        private readonly ModuleConfig $moduleConfig,
-        private readonly StoreManagerInterface $storeManager,
+        FailureGuard $guard,
+        private readonly StorefrontConfig $storefront,
+        private readonly ProductContext $product,
+        private readonly CategoryContext $category,
+        private readonly CheckoutContext $checkout,
         array $data = [],
     ) {
-        parent::__construct($context, $data);
-    }
-
-    public function isEnabled(): bool
-    {
-        return $this->moduleConfig->isEnabled($this->getStoreId());
-    }
-
-    public function getWorkspacePublicKey(): string
-    {
-        return $this->moduleConfig->getWorkspacePublicKey($this->getStoreId());
-    }
-
-    public function getTrackingDomain(): string
-    {
-        $domain = $this->moduleConfig->getTrackingDomain($this->getStoreId());
-        return $domain !== '' ? $domain : 'stat.axitrace.com';
-    }
-
-    public function getApiBaseUrl(): string
-    {
-        return $this->moduleConfig->getApiBaseUrl($this->getStoreId());
+        parent::__construct($context, $guard, $data);
     }
 
     /**
-     * @return array<string, bool>
+     * The JSON for window.axitraceConfig, or null when nothing is to be tracked here.
      */
-    public function getEventToggles(): array
+    public function getConfigJson(): ?string
     {
-        $storeId = $this->getStoreId();
-        return [
-            'purchase'         => $this->moduleConfig->isEventEnabled('purchase', $storeId),
-            'add_to_cart'      => $this->moduleConfig->isEventEnabled('add_to_cart', $storeId),
-            'view_content'     => $this->moduleConfig->isEventEnabled('view_content', $storeId),
-            'view_category'    => $this->moduleConfig->isEventEnabled('view_category', $storeId),
-            'page_view'        => $this->moduleConfig->isEventEnabled('page_view', $storeId),
-            'begin_checkout'   => $this->moduleConfig->isEventEnabled('begin_checkout', $storeId),
-            'add_payment_info' => $this->moduleConfig->isEventEnabled('add_payment_info', $storeId),
-        ];
+        if (!$this->storefront->isEnabled()) {
+            return null;
+        }
+
+        $config = $this->storefront->getInlineConfig();
+
+        return (string) $config['publicKey'] === '' ? null : $this->inlineJson($config);
     }
 
-    private function getStoreId(): int
+    /**
+     * The JSON for window.axitracePageContext: the product, category or cart of the page.
+     */
+    public function getContextJson(): string
     {
-        try {
-            return (int) $this->storeManager->getStore()->getId();
-        } catch (\Throwable) {
-            return 0;
-        }
+        $pageType = $this->storefront->getPageType();
+        $payload = match ($pageType) {
+            'product'  => $this->guard->run('reading the product', fn () => $this->product->getProductPayload()),
+            'category' => $this->guard->run('reading the category', fn () => $this->category->getCategoryPayload()),
+            'checkout' => $this->guard->run('reading the cart', fn () => $this->checkout->getCheckoutPayload()),
+            default    => null,
+        };
+
+        return $this->inlineJson((object) ($payload ? [$pageType => $payload] : []));
     }
 }

@@ -6,6 +6,7 @@ namespace AxiTrace\Tracking\Block\Adminhtml\System\Config;
 
 use AxiTrace\Tracking\Model\Domain\DomainStatusMessages;
 use AxiTrace\Tracking\Model\Domain\StoreDomainStatusStore;
+use AxiTrace\Tracking\Model\Safety\FailureGuard;
 use Magento\Backend\Block\Template\Context;
 use Magento\Config\Block\System\Config\Form\Field;
 use Magento\Framework\Data\Form\Element\AbstractElement;
@@ -26,6 +27,7 @@ class DomainVerificationStatus extends Field
         Context $context,
         private readonly StoreDomainStatusStore $statusStore,
         private readonly DomainStatusMessages $messages,
+        private readonly FailureGuard $guard,
         array $data = [],
     ) {
         parent::__construct($context, $data);
@@ -36,7 +38,11 @@ class DomainVerificationStatus extends Field
      */
     public function getStatusLines(): array
     {
-        return $this->messages->lines($this->statusStore->load());
+        return $this->guard->run(
+            'reading the store domain status',
+            fn (): array => $this->messages->lines($this->statusStore->load()),
+            []
+        );
     }
 
     protected function _getElementHtml(AbstractElement $element): string

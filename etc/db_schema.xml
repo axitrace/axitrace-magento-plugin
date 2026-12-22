@@ -1,15 +1,17 @@
 <?xml version="1.0"?>
 <!--
-    Declarative schema for AxiTrace event log idempotency table.
+    axitrace_event_log is the outbox of the purchases, refunds and cancellations:
+    - Model/Capture/Outbox inserts a row (status=pending) after the shop's transaction.
+    - The cron axitrace_deliver sends it: sent, failed (tried again) or skipped.
+    - UNIQUE(event_id_hash) keeps one row per purchase, credit memo and cancellation.
 
-    Compensates for Magento MysqlMq silent-drop bug (magento/magento2#18140):
-    - Observer INSERTs row with status=pending BEFORE publishing to MessageQueue.
-    - Consumer UPDATEs to status=sent only after the ingestion-api returns 2xx.
-    - UNIQUE(event_id_hash) blocks double-publish on observer double-fire.
-    - Failed events remain visible for the axitrace_retry_failed cron job.
+    `state_at_send` holds the order state of a purchase, or "cancellation" /
+    "creditmemo:<id>" (EventLog::KIND_*).
 
-    FK on (order_id) with ON DELETE CASCADE cleans up the event log when an
-    order is hard-deleted (rare; integration test exercises this path).
+    FK on (order_id) with ON DELETE CASCADE removes the rows of a deleted order.
+
+    Column comments stay as they were first published: changing one would make
+    setup:upgrade alter the table (sales_order included) in every shop.
 -->
 <schema xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:framework:Setup/Declaration/Schema/etc/schema.xsd">
@@ -75,7 +77,7 @@
     <!--
         The shopper's browser identity captured when the order was placed (JSON: AxiTrace
         visitor and session ids, IP, User-Agent, ad platform browser ids, persisted click
-        ids). Written by CaptureBrowserIdentityObserver, read when the purchase is sent.
+        ids, cookie consent). Written by OrderPlacedObserver, read when the purchase is sent.
         Nullable: orders placed in the admin, through a server-to-server API, or before
         module 0.4.0 have none.
     -->

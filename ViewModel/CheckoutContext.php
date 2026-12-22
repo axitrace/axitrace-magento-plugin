@@ -16,8 +16,8 @@ use Magento\Framework\View\Element\Block\ArgumentInterface;
  * quote the checkout SPA itself renders totals from — rather than scraping the
  * Knockout-rendered DOM, which is theme- and step-dependent.
  *
- * Wrapped defensively like OrderConfirmationContext: any failure returns an
- * empty payload so a broken/absent quote never interrupts the checkout render.
+ * Block\Pixel reads it through FailureGuard: a broken or absent quote is logged and
+ * the checkout renders without this context.
  */
 class CheckoutContext implements ArgumentInterface
 {
@@ -31,24 +31,20 @@ class CheckoutContext implements ArgumentInterface
      */
     public function getCheckoutPayload(): array
     {
-        try {
-            $quote = $this->checkoutSession->getQuote();
-            if ($quote === null || !$quote->getId()) {
-                return [];
-            }
-
-            $itemCount = 0;
-            foreach ($quote->getAllVisibleItems() as $item) {
-                $itemCount += (int) round((float) $item->getQty());
-            }
-
-            return [
-                'value'     => (float) $quote->getGrandTotal(),
-                'currency'  => (string) $quote->getQuoteCurrencyCode(),
-                'itemCount' => $itemCount,
-            ];
-        } catch (\Throwable) {
+        $quote = $this->checkoutSession->getQuote();
+        if ($quote === null || !$quote->getId()) {
             return [];
         }
+
+        $itemCount = 0;
+        foreach ($quote->getAllVisibleItems() as $item) {
+            $itemCount += (int) round((float) $item->getQty());
+        }
+
+        return [
+            'value'     => (float) $quote->getGrandTotal(),
+            'currency'  => (string) $quote->getQuoteCurrencyCode(),
+            'itemCount' => $itemCount,
+        ];
     }
 }

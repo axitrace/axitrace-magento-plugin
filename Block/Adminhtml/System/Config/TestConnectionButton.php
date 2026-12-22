@@ -35,7 +35,10 @@ class TestConnectionButton extends Field
         $this->addData([
             'button_label' => __('Test Connection'),
             'html_id'      => $element->getHtmlId(),
-            'ajax_url'     => $this->getUrl('axitrace/system/testconnection'),
+            'ajax_url'     => $this->getUrl('axitrace/system/testconnection', array_filter([
+                'website' => (string) $this->getRequest()->getParam('website', ''),
+                'store'   => (string) $this->getRequest()->getParam('store', ''),
+            ])),
         ]);
 
         return $this->_toHtml();

@@ -42,6 +42,9 @@ $label = (string) $block->getData('button_label');
                     }
                     status.style.color = '#28a745';
                     status.textContent = 'Tracking domain set to ' + resp.domain;
+                } else if (resp && resp.success) {
+                    status.style.color = '#28a745';
+                    status.textContent = '<?= $block->escapeJs(__('The workspace uses the AxiTrace tracking domain. Leave the field empty.')) ?>';
                 } else {
                     status.style.color = '#dc3545';
                     status.textContent = (resp && resp.message) ? resp.message : 'No tracking domain detected.';

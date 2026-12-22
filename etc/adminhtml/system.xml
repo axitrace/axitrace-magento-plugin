@@ -3,7 +3,7 @@
     AxiTrace configuration section under Stores → Configuration → AxiTrace.
 
     `workspace_public_key` uses Magento's obscure field type with the Encrypted
-    backend model — the value is encrypted at rest in core_config_data and the
+    backend model - the value is encrypted at rest in core_config_data and the
     UI shows a masked value with a show/hide toggle.
 -->
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -38,7 +38,7 @@
                        showInStore="1">
                     <label>Enable AxiTrace tracking</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>Master kill switch. When set to No, no events are captured or forwarded.</comment>
+                    <comment>Set to Yes and save the configuration to start tracking. With No nothing is captured or sent.</comment>
                 </field>
 
                 <field id="workspace_public_key"
@@ -50,7 +50,7 @@
                        showInStore="1">
                     <label>Workspace public key</label>
                     <backend_model>Magento\Config\Model\Config\Backend\Encrypted</backend_model>
-                    <validate>required-entry validate-axitrace-public-key</validate>
+                    <validate>required-entry</validate>
                     <comment>Find your workspace public key at &lt;a href="https://axitrace.com/dashboard" target="_blank" rel="noopener"&gt;axitrace.com/dashboard&lt;/a&gt;. Format: pk_live_XXXXXXXX... or pk_test_XXXXXXXX...</comment>
                     <depends>
                         <field id="enabled">1</field>
@@ -80,7 +80,7 @@
                        showInWebsite="1"
                        showInStore="1">
                     <label>Tracking domain (optional)</label>
-                    <comment>Example: stat.merchant.com. Leave blank to use the default AxiTrace tracking domain (stat.axitrace.com).</comment>
+                    <comment>Example: axi.merchant.com. Leave blank to use the default AxiTrace tracking domain (stat.axitrace.com).</comment>
                     <depends>
                         <field id="enabled">1</field>
                         <field id="workspace_public_key" negative="1"/>
@@ -170,19 +170,19 @@
                 <field id="page_view_enabled" translate="label" type="select" sortOrder="50" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Page view events</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>Defaults to No — page view volume is high; keep off unless your AxiTrace plan accounts for it.</comment>
+                    <comment>Off by default: page views are many. Switch on to see every visited page in AxiTrace.</comment>
                 </field>
 
                 <field id="begin_checkout_enabled" translate="label comment" type="select" sortOrder="60" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Checkout started events</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>Fires once when the customer reaches the checkout page, with cart value and currency.</comment>
+                    <comment>Sent when the customer opens the checkout page, with cart value and currency.</comment>
                 </field>
 
                 <field id="add_payment_info_enabled" translate="label comment" type="select" sortOrder="70" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Add payment info events</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>Fires once the customer reaches or selects a payment method during checkout. Best-effort: relies on the checkout SPA's URL step indicator.</comment>
+                    <comment>Sent once when the customer reaches the payment step or selects a payment method.</comment>
                 </field>
 
                 <depends>
@@ -197,11 +197,6 @@
                 <field id="api_base_url" translate="label comment" type="text" sortOrder="10" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>API base URL</label>
                     <comment>Default: https://stat.axitrace.com. Override only for AxiTrace-supplied test environments. The secret key is sent only to an https URL; with any other URL purchases go without product costs and refunds are not sent.</comment>
-                </field>
-
-                <field id="log_level" translate="label" type="select" sortOrder="20" showInDefault="1" showInWebsite="1" showInStore="1">
-                    <label>Log level</label>
-                    <source_model>AxiTrace\Tracking\Model\Config\Source\LogLevel</source_model>
                 </field>
 
                 <depends>

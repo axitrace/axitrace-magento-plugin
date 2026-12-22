@@ -23,11 +23,12 @@ class ModuleConfig
     private const XML_PATH_SECRET_KEY           = 'axitrace/general/secret_key';
     private const XML_PATH_TRACKING_DOMAIN      = 'axitrace/general/tracking_domain';
     private const XML_PATH_API_BASE_URL         = 'axitrace/advanced/api_base_url';
-    private const XML_PATH_LOG_LEVEL            = 'axitrace/advanced/log_level';
     private const XML_PATH_EVENT_PREFIX         = 'axitrace/events/';
 
     private const DEFAULT_API_BASE_URL = 'https://stat.axitrace.com';
-    private const DEFAULT_LOG_LEVEL    = 'error';
+
+    /** @var array<string, true> */
+    private array $undecryptable = [];
 
     public function __construct(
         private readonly ScopeConfigInterface $scopeConfig,
@@ -46,7 +47,17 @@ class ModuleConfig
     }
 
     /**
-     * Returns the decrypted workspace public key, or '' if not configured.
+     * True when purchases of this store view are reported: tracking is on and the
+     * merchant did not switch the purchase event off.
+     */
+    public function isPurchaseTrackingEnabled(?int $storeId = null): bool
+    {
+        return $this->isEnabled($storeId) && $this->isEventEnabled('purchase', $storeId);
+    }
+
+    /**
+     * Returns the decrypted workspace public key, or '' if not configured or if the
+     * stored value cannot be decrypted.
      */
     public function getWorkspacePublicKey(?int $storeId = null): string
     {
@@ -60,7 +71,7 @@ class ModuleConfig
             return '';
         }
 
-        return (string) $this->encryptor->decrypt($cipher);
+        return $this->decrypt($cipher, 'workspace public key');
     }
 
     /**
@@ -86,7 +97,7 @@ class ModuleConfig
             return '';
         }
 
-        $key = trim((string) $this->encryptor->decrypt($cipher));
+        $key = $this->decrypt($cipher, 'secret key');
         if ($key !== '' && !$this->isHttpsApiBaseUrl($storeId)) {
             $this->logger->warning(
                 'AxiTrace: the secret key is not used because the API base URL is not https '
@@ -115,7 +126,7 @@ class ModuleConfig
             $storeId
         );
 
-        return $cipher === '' ? '' : trim((string) $this->encryptor->decrypt($cipher));
+        return $cipher === '' ? '' : $this->decrypt($cipher, 'secret key');
     }
 
     /**
@@ -129,11 +140,17 @@ class ModuleConfig
 
     public function getTrackingDomain(?int $storeId = null): string
     {
-        return (string) $this->scopeConfig->getValue(
+        $value = strtolower(trim((string) $this->scopeConfig->getValue(
             self::XML_PATH_TRACKING_DOMAIN,
             ScopeInterface::SCOPE_STORE,
             $storeId
-        );
+        )));
+
+        // A merchant may paste the address with its scheme or a path.
+        $value = (string) preg_replace('~^[a-z][a-z0-9+.-]*://~', '', $value);
+        $host = strtok($value, '/?#');
+
+        return is_string($host) && preg_match('/^[a-z0-9.-]+(:\d{1,5})?$/', $host) === 1 ? $host : '';
     }
 
     public function getApiBaseUrl(?int $storeId = null): string
@@ -147,17 +164,6 @@ class ModuleConfig
         return $value !== '' ? rtrim($value, '/') : self::DEFAULT_API_BASE_URL;
     }
 
-    public function getLogLevel(?int $storeId = null): string
-    {
-        $value = (string) $this->scopeConfig->getValue(
-            self::XML_PATH_LOG_LEVEL,
-            ScopeInterface::SCOPE_STORE,
-            $storeId
-        );
-
-        return $value !== '' ? $value : self::DEFAULT_LOG_LEVEL;
-    }
-
     /**
      * Returns true when the given per-event toggle is enabled.
      *
@@ -168,5 +174,66 @@ class ModuleConfig
         $path = self::XML_PATH_EVENT_PREFIX . $eventName . '_enabled';
 
         return $this->scopeConfig->isSetFlag($path, ScopeInterface::SCOPE_STORE, $storeId);
+    }
+
+    /**
+     * True when a public key is saved but cannot be decrypted. Unlike "no key" this is an
+     * accident (a deployment with a wrong crypt key), so what waits must not be given up.
+     */
+    public function isPublicKeyUnreadable(?int $storeId = null): bool
+    {
+        return $this->isUnreadable(self::XML_PATH_WORKSPACE_PUBLIC_KEY, 'workspace public key', $storeId);
+    }
+
+    public function hasUnreadableKey(?int $storeId = null): bool
+    {
+        return $this->isPublicKeyUnreadable($storeId)
+            || $this->isUnreadable(self::XML_PATH_SECRET_KEY, 'secret key', $storeId);
+    }
+
+    /**
+     * @throws \RuntimeException When a saved key cannot be decrypted: the event is tried again later.
+     */
+    public function assertKeysReadable(?int $storeId = null): void
+    {
+        if ($this->hasUnreadableKey($storeId)) {
+            throw new \RuntimeException('A saved AxiTrace key cannot be decrypted. Enter it again and save.');
+        }
+    }
+
+    private function isUnreadable(string $path, string $what, ?int $storeId): bool
+    {
+        $cipher = (string) $this->scopeConfig->getValue($path, ScopeInterface::SCOPE_STORE, $storeId);
+
+        return $cipher !== '' && $this->decrypt($cipher, $what) === '';
+    }
+
+    /**
+     * '' when the stored value cannot be decrypted, for example after the database was
+     * copied to an installation with another crypt key. Logged once per request: these
+     * getters run many times on every page.
+     */
+    private function decrypt(string $cipher, string $what): string
+    {
+        try {
+            $key = trim((string) $this->encryptor->decrypt($cipher));
+            if ($cipher !== '' && preg_match('/^[\x21-\x7E]+$/', $key) !== 1) {
+                // A foreign cipher does not always fail, it can also decrypt to nothing or to noise.
+                throw new \UnexpectedValueException('the decrypted value is not a key');
+            }
+
+            return $key;
+        } catch (\Throwable $e) {
+            if (!isset($this->undecryptable[$what])) {
+                $this->undecryptable[$what] = true;
+                $this->logger->critical(
+                    'AxiTrace: the stored ' . $what . ' cannot be decrypted, enter it again in Stores > '
+                    . 'Configuration > AxiTrace: ' . $e::class . ': ' . $e->getMessage(),
+                    ['exception' => $e]
+                );
+            }
+
+            return '';
+        }
     }
 }

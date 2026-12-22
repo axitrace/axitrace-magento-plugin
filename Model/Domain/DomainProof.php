@@ -15,17 +15,23 @@ namespace AxiTrace\Tracking\Model\Domain;
  * the workspace's keys can produce it, so no DNS change is needed.
  *
  * The body carries exactly the keys AxiTrace accepts; any other key fails the proof.
+ *
+ * A signed proof also serves `relay_key_fp`, the sha256 of the installation's relay
+ * key (Model/Relay): AxiTrace activates the relay key it received in the claim only
+ * when the verified store serves its fingerprint. The key itself is never served.
  */
 class DomainProof
 {
     public const PLATFORM = 'magento';
 
     private const NONCE_PATTERN = '/^[A-Za-z0-9_-]{16,128}$/';
+    private const FINGERPRINT_PATTERN = '/^[a-f0-9]{64}$/';
 
     /**
+     * @param string $relayKeyFp the relay key fingerprint, or '' without relay credentials
      * @return array{status: int, body: array<string, int|string>}
      */
-    public static function answer(string $nonce, string $publicKey, string $secretKey, string $host): array
+    public static function answer(string $nonce, string $publicKey, string $secretKey, string $host, string $relayKeyFp = ''): array
     {
         if (preg_match(self::NONCE_PATTERN, $nonce) !== 1) {
             return ['status' => 400, 'body' => ['error' => 'invalid_nonce']];
@@ -42,6 +48,9 @@ class DomainProof
         ];
         if ($secretKey !== '' && $host !== '') {
             $body['signature'] = self::signature($secretKey, $nonce, $host, $publicKey);
+            if (preg_match(self::FINGERPRINT_PATTERN, $relayKeyFp) === 1) {
+                $body['relay_key_fp'] = $relayKeyFp;
+            }
         }
 
         return ['status' => 200, 'body' => $body];

@@ -7,6 +7,7 @@ namespace AxiTrace\Tracking\Model\HttpClient;
 use AxiTrace\Tracking\Exception\IngestionUnreachableException;
 use AxiTrace\Tracking\Exception\SecretKeyRejectedException;
 use AxiTrace\Tracking\Model\Config\ModuleConfig;
+use AxiTrace\Tracking\Model\Panel\PanelUrl;
 use Magento\Framework\HTTP\Client\CurlFactory;
 use Psr\Log\LoggerInterface;
 
@@ -51,6 +52,7 @@ class IngestionApiClient
         private readonly CurlFactory $curlFactory,
         private readonly ModuleConfig $config,
         private readonly LoggerInterface $logger,
+        private readonly PanelUrl $panelUrl,
     ) {
     }
 
@@ -94,11 +96,12 @@ class IngestionApiClient
         $curl = $this->curlFactory->create();
 
         // Explicit timeouts — Magento ships NO defaults for these; without them
-        // a hung ingestion endpoint would block the consumer indefinitely.
+        // a hung ingestion endpoint would block the delivery cron indefinitely.
         $curl->setOption(CURLOPT_CONNECTTIMEOUT, self::CONNECT_TIMEOUT_SECONDS);
         $curl->setOption(CURLOPT_TIMEOUT, self::REQUEST_TIMEOUT_SECONDS);
         $curl->setOption(CURLOPT_RETURNTRANSFER, true);
         $curl->setOption(CURLOPT_FAILONERROR, false);
+        SingleResponse::enforce($curl);
 
         // Second barrier behind ModuleConfig::getSecretKey(): the key never travels
         // over a URL that is not https.
@@ -134,7 +137,7 @@ class IngestionApiClient
                     . '. Check Stores > Configuration > AxiTrace > AxiTrace secret key. body=' . $excerpt
                 );
 
-                throw new SecretKeyRejectedException('HTTP 401 from ingestion-api: secret key rejected');
+                throw new SecretKeyRejectedException('HTTP 401 from ingestion-api: secret key rejected', null, $statusCode);
             }
 
             $this->logger->critical(
@@ -143,7 +146,18 @@ class IngestionApiClient
             );
 
             throw new IngestionUnreachableException(
-                'HTTP ' . $statusCode . ' from ingestion-api'
+                'HTTP ' . $statusCode . ' from ingestion-api',
+                null,
+                $statusCode
+            );
+        }
+
+        // AxiTrace always answers JSON. Anything else came from a proxy, a firewall or a
+        // hosting block page on the way: the purchase has not arrived and is sent again.
+        if (!is_array(json_decode($responseBody, true))) {
+            throw new IngestionUnreachableException(
+                'HTTP ' . $statusCode . ' with an answer that is not from AxiTrace (a proxy or firewall?): "'
+                . substr(trim(strip_tags($responseBody)), 0, 100) . '"'
             );
         }
 
@@ -187,24 +201,62 @@ class IngestionApiClient
     }
 
     /**
-     * Probe call used by the admin Test Connection button. Returns the decoded JSON
-     * payload on success; throws on failure. The endpoint hit is the workspace
-     * tracking-domain resolver (already implemented in event-worker), NOT /magento/pixel.
+     * Looks the public key up in the AxiTrace panel.
      *
-     * @return array<string, mixed>
+     * @return array{found: bool, domain: string} `domain` is the workspace's own verified
+     *         tracking domain, '' when it has none (the usual case).
+     *
+     * @throws IngestionUnreachableException When the panel gave no usable answer.
+     */
+    public function lookUpWorkspace(string $workspacePublicKey): array
+    {
+        [$statusCode, $body] = $this->get(
+            $this->panelUrl->to('/api/public/workspace/tracking-domain?key=' . rawurlencode($workspacePublicKey))
+        );
+        $answer = json_decode($body, true, 8);
+        $error = is_array($answer) ? ($answer['error'] ?? null) : null;
+
+        if ($statusCode === 200 && is_array($answer) && !empty($answer['success'])) {
+            return ['found' => true, 'domain' => (string) ($answer['domain'] ?? '')];
+        }
+        // The workspace exists and uses the AxiTrace tracking domain.
+        if ($error === 'no_default_domain_configured') {
+            return ['found' => true, 'domain' => ''];
+        }
+        if ($error === 'workspace_not_found') {
+            return ['found' => false, 'domain' => ''];
+        }
+
+        throw new IngestionUnreachableException('HTTP ' . $statusCode . ' from axitrace.com', null, $statusCode);
+    }
+
+    /**
+     * Asks the address that receives the events whether it is up.
      *
      * @throws IngestionUnreachableException
      */
-    public function probeTrackingDomain(string $workspacePublicKey): array
+    public function checkHealth(?int $storeId = null): void
     {
-        $baseUrl = rtrim($this->config->getApiBaseUrl(), '/');
-        $url = $baseUrl . '/api/public/workspace/tracking-domain?key=' . rawurlencode($workspacePublicKey);
+        $url = $this->config->getApiBaseUrl($storeId);
+        [$statusCode] = $this->get($url . '/health');
+        if ($statusCode !== 200) {
+            throw new IngestionUnreachableException('HTTP ' . $statusCode . ' from ' . $url, null, $statusCode);
+        }
+    }
 
+    /**
+     * @return array{int, string} Status code and body.
+     *
+     * @throws IngestionUnreachableException
+     */
+    private function get(string $url): array
+    {
         $curl = $this->curlFactory->create();
         $curl->setOption(CURLOPT_CONNECTTIMEOUT, self::CONNECT_TIMEOUT_SECONDS);
         $curl->setOption(CURLOPT_TIMEOUT, self::REQUEST_TIMEOUT_SECONDS);
         $curl->setOption(CURLOPT_RETURNTRANSFER, true);
         $curl->setOption(CURLOPT_FAILONERROR, false);
+        SingleResponse::enforce($curl);
         $curl->addHeader('Accept', 'application/json');
 
         try {
@@ -213,19 +265,6 @@ class IngestionApiClient
             throw new IngestionUnreachableException('network error: ' . $e->getMessage(), $e);
         }
 
-        $statusCode = (int) $curl->getStatus();
-        $body = (string) $curl->getBody();
-
-        if ($statusCode < 200 || $statusCode >= 300) {
-            throw new IngestionUnreachableException('HTTP ' . $statusCode . ' from tracking-domain endpoint');
-        }
-
-        try {
-            $decoded = json_decode($body, true, 8, JSON_THROW_ON_ERROR);
-        } catch (\JsonException $e) {
-            throw new IngestionUnreachableException('invalid JSON from tracking-domain endpoint', $e);
-        }
-
-        return is_array($decoded) ? $decoded : [];
+        return [(int) $curl->getStatus(), (string) $curl->getBody()];
     }
 }

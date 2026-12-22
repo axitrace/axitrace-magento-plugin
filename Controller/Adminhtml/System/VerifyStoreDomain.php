@@ -6,6 +6,7 @@ namespace AxiTrace\Tracking\Controller\Adminhtml\System;
 
 use AxiTrace\Tracking\Model\Domain\DomainStatusMessages;
 use AxiTrace\Tracking\Model\Domain\StoreDomainClaimer;
+use AxiTrace\Tracking\Model\Safety\FailureGuard;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -27,17 +28,21 @@ class VerifyStoreDomain extends Action implements HttpPostActionInterface
         private readonly JsonFactory $jsonFactory,
         private readonly StoreDomainClaimer $claimer,
         private readonly DomainStatusMessages $messages,
+        private readonly FailureGuard $guard,
     ) {
         parent::__construct($context);
     }
 
     public function execute(): ResultInterface
     {
-        $status = $this->claimer->claim();
+        // Without `lines` the button shows "could not be verified".
+        $lines = $this->guard->run(
+            'verifying the store domain',
+            fn (): array => $this->messages->lines($this->claimer->claim())
+        );
 
-        return $this->jsonFactory->create()->setData([
-            'success' => true,
-            'lines'   => $this->messages->lines($status),
-        ]);
+        return $this->jsonFactory->create()->setData(
+            $lines === null ? ['success' => false] : ['success' => true, 'lines' => $lines]
+        );
     }
 }

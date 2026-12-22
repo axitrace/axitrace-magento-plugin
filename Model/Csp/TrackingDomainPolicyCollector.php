@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace AxiTrace\Tracking\Model\Csp;
 
 use AxiTrace\Tracking\Model\Config\ModuleConfig;
+use AxiTrace\Tracking\Model\Safety\FailureGuard;
 use Magento\Csp\Api\PolicyCollectorInterface;
 use Magento\Csp\Model\Policy\FetchPolicy;
 use Magento\Framework\App\Area;
 use Magento\Framework\App\State;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Store\Model\StoreManagerInterface;
 
 /**
@@ -22,6 +24,10 @@ use Magento\Store\Model\StoreManagerInterface;
  * collector the browser blocks the SDK on checkout and no begin_checkout or
  * add_payment_info event is ever sent.
  *
+ * The API host is a script source too: when the tracking domain is blocked, the
+ * storefront loads the SDK from the API base URL next (transport chain cname ->
+ * stat -> the shop-domain relay, which is the store's own origin, 'self').
+ *
  * Nothing is added outside the storefront, or while the module is disabled for the
  * current store.
  */
@@ -33,6 +39,7 @@ class TrackingDomainPolicyCollector implements PolicyCollectorInterface
         private readonly ModuleConfig $config,
         private readonly StoreManagerInterface $storeManager,
         private readonly State $appState,
+        private readonly FailureGuard $guard,
     ) {
     }
 
@@ -42,11 +49,26 @@ class TrackingDomainPolicyCollector implements PolicyCollectorInterface
      */
     public function collect(array $defaultPolicies = []): array
     {
+        // Runs for every storefront response, outside any block: a failure here would
+        // be a failed page.
+        return $this->guard->run(
+            'extending the Content Security Policy',
+            fn (): array => $this->withAxiTraceHosts($defaultPolicies),
+            $defaultPolicies
+        );
+    }
+
+    /**
+     * @param list<\Magento\Csp\Api\Data\PolicyInterface> $defaultPolicies
+     * @return list<\Magento\Csp\Api\Data\PolicyInterface>
+     */
+    private function withAxiTraceHosts(array $defaultPolicies): array
+    {
         if (!$this->isStorefront()) {
             return $defaultPolicies;
         }
 
-        $storeId = $this->storeId();
+        $storeId = (int) $this->storeManager->getStore()->getId();
         if (!$this->config->isEnabled($storeId)) {
             return $defaultPolicies;
         }
@@ -54,10 +76,10 @@ class TrackingDomainPolicyCollector implements PolicyCollectorInterface
         $trackingHost = $this->host($this->config->getTrackingDomain($storeId)) ?? self::DEFAULT_TRACKING_DOMAIN;
         $apiHost = $this->host($this->config->getApiBaseUrl($storeId));
 
-        $connectHosts = array_values(array_unique(array_filter([$trackingHost, $apiHost])));
+        $hosts = array_values(array_unique(array_filter([$trackingHost, $apiHost])));
 
-        $defaultPolicies[] = new FetchPolicy('script-src', false, [$trackingHost]);
-        $defaultPolicies[] = new FetchPolicy('connect-src', false, $connectHosts);
+        $defaultPolicies[] = new FetchPolicy('script-src', false, $hosts);
+        $defaultPolicies[] = new FetchPolicy('connect-src', false, $hosts);
 
         return $defaultPolicies;
     }
@@ -91,17 +113,9 @@ class TrackingDomainPolicyCollector implements PolicyCollectorInterface
     {
         try {
             return $this->appState->getAreaCode() === Area::AREA_FRONTEND;
-        } catch (\Throwable) {
+        } catch (LocalizedException $notSet) {
+            // No area code: a command line process, never a storefront page.
             return false;
-        }
-    }
-
-    private function storeId(): ?int
-    {
-        try {
-            return (int) $this->storeManager->getStore()->getId();
-        } catch (\Throwable) {
-            return null;
         }
     }
 }

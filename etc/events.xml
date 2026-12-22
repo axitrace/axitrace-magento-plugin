@@ -1,39 +1,43 @@
 <?xml version="1.0"?>
 <!--
-    Global-area event subscriptions.
+    Global-area event subscriptions: orders and credit memos are saved from the
+    storefront, REST, GraphQL, the admin and cron alike.
 
-    sales_order_save_after fires once per Magento order persistence, in BOTH the
-    admin and frontend areas. We subscribe ONLY here (not sales_order_place_after,
-    which fires before the order has a DB id; and not checkout_submit_all_after,
-    which is skipped by some third-party checkouts). The observer applies a state
-    transition gate so it acts at most once per order lifecycle.
-
-    sales_order_place_after stores the shopper's browser identity (AxiTrace visitor and
-    session ids, IP, User-Agent, ad platform browser ids, persisted click ids) on the
-    order. It fires inside Order::place(), in the request that places the order, and
-    OrderService saves the order right after, so the value is persisted with it. Only a
-    request from the shopper's own browser is read; see Model/Identity.
-
-    sales_order_creditmemo_save_after and order_cancel_after report refunds and
-    cancellations to AxiTrace POST /v1/refund. Both are no-ops unless the optional
-    AxiTrace secret key is configured; see Model/Refund/RefundSender.
+    sales_order_place_after    Order::place(), in the shopper's own request: the browser
+                               identity and the cookie consent are put on the order, which
+                               OrderService saves right after.
+    sales_order_save_after     the order may have just been paid; the purchase is queued.
+    order_cancel_after,        cancellations and refunds are queued (only with the
+    sales_order_creditmemo_    optional AxiTrace secret key).
+    save_after
+    *_save_commit_after        the shop's transaction is over: what was queued is written
+                               to axitrace_event_log. Nothing is written before, see
+                               Model/Capture/AfterCommitRunner.
 -->
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:framework:Event/etc/events.xsd">
     <event name="sales_order_place_after">
-        <observer name="axitrace_tracking_capture_browser_identity"
-                  instance="AxiTrace\Tracking\Observer\CaptureBrowserIdentityObserver"/>
+        <observer name="axitrace_tracking_order_placed"
+                  instance="AxiTrace\Tracking\Observer\OrderPlacedObserver"/>
     </event>
     <event name="sales_order_save_after">
-        <observer name="axitrace_tracking_order_state_transition"
-                  instance="AxiTrace\Tracking\Observer\OrderStateTransitionObserver"/>
+        <observer name="axitrace_tracking_order_saved"
+                  instance="AxiTrace\Tracking\Observer\OrderSavedObserver"/>
+    </event>
+    <event name="sales_order_save_commit_after">
+        <observer name="axitrace_tracking_order_committed"
+                  instance="AxiTrace\Tracking\Observer\SalesCommittedObserver"/>
     </event>
     <event name="sales_order_creditmemo_save_after">
-        <observer name="axitrace_tracking_creditmemo_refund"
-                  instance="AxiTrace\Tracking\Observer\CreditmemoRefundObserver"/>
+        <observer name="axitrace_tracking_creditmemo_saved"
+                  instance="AxiTrace\Tracking\Observer\CreditmemoSavedObserver"/>
+    </event>
+    <event name="sales_order_creditmemo_save_commit_after">
+        <observer name="axitrace_tracking_creditmemo_committed"
+                  instance="AxiTrace\Tracking\Observer\SalesCommittedObserver"/>
     </event>
     <event name="order_cancel_after">
-        <observer name="axitrace_tracking_order_cancel"
-                  instance="AxiTrace\Tracking\Observer\OrderCancelObserver"/>
+        <observer name="axitrace_tracking_order_cancelled"
+                  instance="AxiTrace\Tracking\Observer\OrderCancelledObserver"/>
     </event>
 </config>

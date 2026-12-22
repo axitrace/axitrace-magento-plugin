@@ -59,7 +59,7 @@ use Magento\Sales\Api\Data\OrderItemInterface;
  */
 class OrderEventNormalizer
 {
-    public const PLUGIN_VERSION = '0.5.1';
+    public const PLUGIN_VERSION = '0.6.0';
     private const SDK_VERSION    = 'magento-1.0';
     private const SOURCE         = 'magento';
 
@@ -73,10 +73,12 @@ class OrderEventNormalizer
      *                                      order was placed. Null when there is none.
      * @param string|null $consent The visitor's Cookie Restriction Mode decision
      *                             ('granted' / 'denied'), captured by
-     *                             OrderStateTransitionObserver. Null when this purchase
+     *                             OrderPlacedObserver. Null when this purchase
      *                             states nothing about consent.
      * @param bool $includeCosts True only when the request will carry the workspace
      *                           secret key; adds `unitCost` to the lines that have one.
+     * @param string|null $occurredAt When the order became a purchase ("Y-m-d H:i:s", UTC);
+     *                                null means now.
      * @return array<string, mixed>
      */
     public function normalize(
@@ -86,6 +88,7 @@ class OrderEventNormalizer
         ?BrowserIdentity $browser = null,
         ?string $consent = null,
         bool $includeCosts = false,
+        ?string $occurredAt = null,
     ): array {
         $billing = $order->getBillingAddress();
         $orderCurrency = (string) $order->getOrderCurrencyCode();
@@ -176,7 +179,9 @@ class OrderEventNormalizer
             'incrementId'           => (string) $order->getIncrementId(),
             'workspace_public_key'  => $workspacePublicKey,
             'source'                => self::SOURCE,
-            'timestamp'             => gmdate('Y-m-d\TH:i:s\Z'),
+            'timestamp'             => $occurredAt !== null
+                ? str_replace(' ', 'T', $occurredAt) . 'Z'
+                : gmdate('Y-m-d\TH:i:s\Z'),
             'ip'                    => $browser->ip() !== ''
                 ? $browser->ip()
                 : (string) ($order->getRemoteIp() ?? ''),

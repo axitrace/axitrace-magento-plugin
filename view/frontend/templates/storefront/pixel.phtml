@@ -1,0 +1,382 @@
+<?php
+/**
+ * AxiTrace storefront pixel, on every theme (Luma, Hyva, any other).
+ *
+ * Plain JavaScript without RequireJS or Alpine: it reads Magento's own `cart` section
+ * from customer-data (Luma) or from the `private-content-loaded` event (Hyva).
+ *
+ * Everything runs inside try/catch: an error of ours is a console warning, never an
+ * error of the page. The page's forms and clicks are only listened to, never stopped.
+ *
+ * The SDK is loaded from `sdkUrl` (the tracking domain) first, then from every other
+ * `scriptSources` entry: a classic entry serves /axitrack.js, the shop-domain relay
+ * entry its `l` op (the SDK build bundled in the module). A source that fails or does
+ * not answer is replaced by the next one. The file is fetched as a preload first, which
+ * does not hold back the page's load event, so a slow AxiTrace never delays the shop.
+ * `eventBases`/`scriptSources` go to Axitrace.init as the SDK 0.28 transport chain.
+ *
+ * Every script goes through Magento's SecureHtmlRenderer: on pages where Magento
+ * enforces its Content Security Policy (checkout in 2.4.7) an inline script is allowed
+ * only by its hash, which the renderer registers. The hosts themselves are allowed by
+ * Model/Csp/TrackingDomainPolicyCollector.
+ *
+ * @var \AxiTrace\Tracking\Block\Pixel $block
+ * @var \Magento\Framework\View\Helper\SecureHtmlRenderer $secureRenderer
+ */
+
+$configJson = $block->getConfigJson();
+if ($configJson === null) {
+    return;
+}
+
+$configScript = "\n    window.axitraceConfig = " . $configJson . ";\n"
+    . '    window.axitracePageContext = ' . $block->getContextJson() . ";\n";
+?>
+<?= /* @noEscape */ $secureRenderer->renderTag('script', [], $configScript, false) ?>
+<?php ob_start(); ?>
+    (function () {
+        'use strict';
+
+        var cfg = window.axitraceConfig || {};
+        var ctx = window.axitracePageContext || {};
+        var toggles = cfg.toggles || {};
+        var tracker = null;
+
+        if (!cfg.publicKey || window.axitracePixelStarted) { return; }
+        window.axitracePixelStarted = true;
+
+        function warn(where, e) {
+            if (window.console && console.warn) { console.warn('AxiTrace: ' + where, e); }
+        }
+
+        function guarded(where, work) {
+            return function () {
+                try { return work.apply(this, arguments); } catch (e) { warn(where, e); }
+            };
+        }
+
+        function send(name, params) {
+            params.source = 'magento';
+            var sending = tracker.track(name, params);
+            if (sending && typeof sending.catch === 'function') {
+                sending.catch(function (e) { warn(name, e); });
+            }
+        }
+
+        // ---- SDK ----------------------------------------------------------------
+
+        function sdkSources() {
+            var list = cfg.sdkUrl ? [cfg.sdkUrl] : [];
+            (Array.isArray(cfg.scriptSources) ? cfg.scriptSources : []).forEach(function (entry) {
+                if (!entry || typeof entry.base !== 'string' || entry.base === '') { return; }
+                var base = entry.base.replace(/\/+$/, '');
+                var url = null;
+                if (entry.map && typeof entry.map === 'object') {
+                    if (typeof entry.map.l === 'string') { url = base + entry.map.l; }
+                } else {
+                    url = base + '/axitrack.js';
+                }
+                if (url && list.indexOf(url) === -1) { list.push(url); }
+            });
+            return list;
+        }
+
+        var SOURCE_TIMEOUT_MS = 10000;
+
+        function preloadSupported() {
+            var link = document.createElement('link');
+            return !!(link.relList && link.relList.supports && link.relList.supports('preload'));
+        }
+
+        function loadSdk(sources, index) {
+            if (index >= sources.length) {
+                warn('the SDK could not be loaded, nothing is tracked on this page', sources);
+                return;
+            }
+
+            var settled = false;
+            function next(element) {
+                return guarded('loading the SDK', function () {
+                    if (settled) { return; }
+                    settled = true;
+                    if (element.parentNode) { element.parentNode.removeChild(element); }
+                    loadSdk(sources, index + 1);
+                });
+            }
+            function run() {
+                var script = document.createElement('script');
+                script.src = sources[index];
+                script.async = true;
+                script.setAttribute('data-axitrace-sdk', '1');
+                script.onload = guarded('starting the SDK', start);
+                script.onerror = function () { settled = false; next(script)(); };
+                (document.head || document.documentElement).appendChild(script);
+            }
+
+            if (!preloadSupported()) { run(); return; }
+
+            var link = document.createElement('link');
+            link.rel = 'preload';
+            link.as = 'script';
+            link.href = sources[index];
+            link.onload = guarded('loading the SDK', function () {
+                if (settled) { return; }
+                settled = true;
+                run();
+            });
+            link.onerror = next(link);
+            setTimeout(next(link), SOURCE_TIMEOUT_MS);
+            (document.head || document.documentElement).appendChild(link);
+        }
+
+        function start() {
+            if (tracker || !window.Axitrace || typeof window.Axitrace.init !== 'function') { return; }
+
+            var options = {
+                publicKey: cfg.publicKey,
+                apiUrl:    cfg.apiBaseUrl || ('https://' + cfg.trackingDomain)
+            };
+            // SDK 0.28 transport chain: cname -> stat -> the shop-domain relay.
+            if (Array.isArray(cfg.eventBases) && cfg.eventBases.length) { options.eventBases = cfg.eventBases; }
+            if (Array.isArray(cfg.scriptSources) && cfg.scriptSources.length) { options.scriptSources = cfg.scriptSources; }
+
+            var created = window.Axitrace.init(options);
+            if (!created || typeof created.track !== 'function') { return; }
+            tracker = created;
+            window.axitrace = created;
+            window.dispatchEvent(new Event('axitrace:ready'));
+
+            guarded('page event', trackPage)();
+            guarded('payment step', watchPaymentStep)();
+            guarded('cart', processCart)();
+        }
+
+        // ---- Page events --------------------------------------------------------
+
+        function trackPage() {
+            if (cfg.pageType === 'product') {
+                if (toggles.view_content && ctx.product) {
+                    send('product.view', productParams(ctx.product));
+                }
+            } else if (cfg.pageType === 'category') {
+                if (toggles.view_category) {
+                    send('page.view', { pageType: 'category', category: ctx.category || null });
+                }
+            } else if (cfg.pageType === 'checkout') {
+                if (toggles.begin_checkout) { send('begin_checkout', checkoutParams()); }
+            } else if (cfg.pageType !== 'confirmation' && toggles.page_view && cfg.pageType) {
+                send('page.view', { pageType: cfg.pageType });
+            }
+        }
+
+        function productParams(product) {
+            return {
+                sku: product.sku,
+                productId: product.productId,
+                name: product.name,
+                price: product.price,
+                currency: product.currency,
+                products: [product]
+            };
+        }
+
+        function checkoutParams() {
+            var checkout = ctx.checkout || {};
+            return { value: checkout.value, currency: checkout.currency, itemCount: checkout.itemCount };
+        }
+
+        function watchPaymentStep() {
+            if (cfg.pageType !== 'checkout' || !toggles.add_payment_info) { return; }
+            var sent = false;
+            var fire = guarded('payment step', function () {
+                if (sent) { return; }
+                sent = true;
+                send('add_payment_info', checkoutParams());
+            });
+            // Magento's checkout shows its step in the URL hash (#shipping, #payment)
+            // whatever the number of payment methods; a lone method is preselected, so
+            // no change event would tell.
+            function atPayment() { if (window.location.hash === '#payment') { fire(); } }
+            atPayment();
+            window.addEventListener('hashchange', atPayment);
+            // Checkouts without the hash (one-step checkouts, Hyva Checkout).
+            document.addEventListener('change', function (e) {
+                var name = e.target && typeof e.target.name === 'string' ? e.target.name : '';
+                if (name.indexOf('payment[method]') === 0 || name === 'payment-method-option') { fire(); }
+            }, true);
+        }
+
+        // ---- Add to cart --------------------------------------------------------
+        //
+        // What was added is read from the cart itself: Magento refreshes its `cart`
+        // section after every change, however the product was added (a form, an AJAX
+        // cart, a quick view, a product list, a reorder). The pixel compares it with
+        // the cart it saw last. The shopper's click is only a hint for the one case
+        // without a last cart: the first change this browser shows the pixel.
+
+        var CART_KEY = 'axi_cart_' + (cfg.websiteId || 0);
+        var INTENT_KEY = 'axi_cart_intent';
+        var INTENT_MS = 60000;
+        var memory = {};
+        var latest = null;
+
+        function recall(key) {
+            try {
+                var raw = window.localStorage.getItem(key);
+                return raw ? JSON.parse(raw) : (memory[key] || null);
+            } catch (e) {
+                // Storage switched off or its value damaged: this page's memory is enough
+                // for an AJAX cart.
+                return memory[key] || null;
+            }
+        }
+
+        function remember(key, value) {
+            memory[key] = value;
+            try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) {
+                // Storage switched off or full: `memory` above has the value.
+                return;
+            }
+        }
+
+        function hasCookie(name) {
+            return ('; ' + document.cookie).indexOf('; ' + name + '=') !== -1;
+        }
+
+        /** The section's lines by product, or null when the section says nothing yet. */
+        function cartLines(section) {
+            if (!section || typeof section !== 'object') { return null; }
+            if (!Array.isArray(section.items)) {
+                // Before its first cart a shopper has no private content at all.
+                return hasCookie('private_content_version') ? null : {};
+            }
+            var lines = {};
+            section.items.forEach(function (item) {
+                var key = item.product_sku + '|' + item.product_id;
+                var price = parseFloat(item.product_price_value);
+                if (!lines[key]) {
+                    lines[key] = {
+                        sku: String(item.product_sku || ''),
+                        productId: String(item.product_id || ''),
+                        name: decode(item.product_name),
+                        price: isNaN(price) ? undefined : price,
+                        quantity: 0
+                    };
+                }
+                lines[key].quantity += parseFloat(item.qty) || 0;
+            });
+            return lines;
+        }
+
+        /** Magento HTML-escapes product names in the cart section. */
+        function decode(html) {
+            var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+            return doc.documentElement.textContent || '';
+        }
+
+        function onCart(section, customer) {
+            var lines = cartLines(section);
+            if (lines === null) { return; }
+            latest = { lines: lines, loggedIn: !!(customer && customer.fullname) };
+            if (tracker) { processCart(); }
+        }
+
+        function processCart() {
+            if (latest === null || !toggles.add_to_cart) { return; }
+            var cart = latest;
+            latest = null;
+
+            var last = recall(CART_KEY);
+            var intent = recall(INTENT_KEY);
+            if (!intent || Math.abs(Date.now() - intent.at) > INTENT_MS) { intent = null; }
+
+            var added = [];
+            Object.keys(cart.lines).forEach(function (key) {
+                var line = cart.lines[key];
+                var delta;
+                if (last && last.quantities) {
+                    // Logging in merges an old cart into this one: nothing was added.
+                    if (last.loggedIn !== cart.loggedIn && !intent) { return; }
+                    delta = line.quantity - (last.quantities[key] || 0);
+                } else {
+                    delta = intent && intent.productId === line.productId
+                        ? Math.min(intent.quantity, line.quantity) : 0;
+                }
+                if (delta > 0) { added.push({ line: line, quantity: delta }); }
+            });
+
+            var quantities = {};
+            Object.keys(cart.lines).forEach(function (key) { quantities[key] = cart.lines[key].quantity; });
+            remember(CART_KEY, { quantities: quantities, loggedIn: cart.loggedIn });
+            if (intent && added.length) { remember(INTENT_KEY, null); }
+
+            added.forEach(guarded('add to cart', function (entry) {
+                var known = ctx.product && ctx.product.productId === entry.line.productId ? ctx.product : {};
+                var product = {
+                    sku: entry.line.sku || known.sku,
+                    productId: entry.line.productId,
+                    name: entry.line.name || known.name,
+                    price: entry.line.price !== undefined ? entry.line.price : known.price,
+                    currency: cfg.currency,
+                    quantity: entry.quantity
+                };
+                var params = productParams(product);
+                params.quantity = entry.quantity;
+                send('product.addToCart', params);
+            }));
+        }
+
+        function rememberIntent(form, action) {
+            var field = function (name) {
+                var input = form && form.querySelector('[name="' + name + '"]');
+                return input ? input.value : '';
+            };
+            var inAction = /\/product\/(\d+)/.exec(action || '');
+            var productId = field('product') || (inAction ? inAction[1] : '') || (ctx.product ? ctx.product.productId : '');
+            if (productId) {
+                remember(INTENT_KEY, { productId: String(productId), quantity: parseFloat(field('qty')) || 1, at: Date.now() });
+            }
+        }
+
+        function watchCart() {
+            document.addEventListener('submit', guarded('add to cart form', function (e) {
+                var action = e.target && e.target.getAttribute ? (e.target.getAttribute('action') || '') : '';
+                if (/cart\/add/.test(action)) { rememberIntent(e.target, action); }
+            }), true);
+            document.addEventListener('click', guarded('add to cart button', function (e) {
+                var button = e.target && e.target.closest
+                    ? e.target.closest('.tocart, #product-addtocart-button, [data-post*="cart/add"], [data-post*="cart\\/add"], [data-axi-addtocart]')
+                    : null;
+                if (button) {
+                    rememberIntent(button.closest('form'), (button.getAttribute('data-post') || '').replace(/\\\//g, '/'));
+                }
+            }), true);
+
+            // Hyva and themes built like it.
+            window.addEventListener('private-content-loaded', guarded('cart section', function (e) {
+                var data = (e.detail && e.detail.data) || {};
+                onCart(data.cart || {}, data.customer);
+            }));
+
+            // Luma and themes built like it. RequireJS can come later (deferred scripts).
+            if (!watchCustomerData()) { window.addEventListener('load', guarded('cart section', watchCustomerData)); }
+        }
+
+        function watchCustomerData() {
+            // Asked by its own marks: with merged JavaScript no script is called requirejs.
+            if (typeof window.require !== 'function' || typeof window.require.toUrl !== 'function') { return false; }
+            window.require(['Magento_Customer/js/customer-data'], guarded('customer-data', function (customerData) {
+                var cart = customerData.get('cart');
+                var read = guarded('cart section', function () { onCart(cart(), customerData.get('customer')()); });
+                // Later: the customer section of the same answer may be set after the cart.
+                cart.subscribe(function () { window.setTimeout(read, 0); });
+                read();
+            }), function (e) { warn('customer-data', e); });
+            return true;
+        }
+
+        if (toggles.add_to_cart) { guarded('cart', watchCart)(); }
+        guarded('loading the SDK', function () { loadSdk(sdkSources(), 0); })();
+    })();
+<?php $bootScript = (string) ob_get_clean(); ?>
+<?= /* @noEscape */ $secureRenderer->renderTag('script', [], $bootScript, false) ?>

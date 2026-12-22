@@ -14,7 +14,6 @@ namespace AxiTrace\Tracking\Model\EventId;
  * Algorithm: RFC 4122 §4.3 — SHA-1 of (namespace bytes || input), with the
  * version nibble forced to 5 and the variant nibble forced to 10xxxxxx.
  *
- * @see \claude-work\magento-uuid-parity-proof.md
  */
 class UuidV5Generator
 {
@@ -28,6 +27,10 @@ class UuidV5Generator
 
     private const ORDER_INPUT_PREFIX = 'magento_order:';
 
+    /** Keys of the refund rows in axitrace_event_log; never sent to AxiTrace. */
+    private const CREDITMEMO_INPUT_PREFIX   = 'magento_creditmemo:';
+    private const CANCELLATION_INPUT_PREFIX = 'magento_cancellation:';
+
     public function forOrder(string $incrementId): string
     {
         if ($incrementId === '') {
@@ -35,6 +38,16 @@ class UuidV5Generator
         }
 
         return self::uuidV5(self::NAMESPACE_UUID, self::ORDER_INPUT_PREFIX . $incrementId);
+    }
+
+    public function forCreditmemo(int $creditmemoId): string
+    {
+        return self::uuidV5(self::NAMESPACE_UUID, self::CREDITMEMO_INPUT_PREFIX . $creditmemoId);
+    }
+
+    public function forCancellation(int $orderId): string
+    {
+        return self::uuidV5(self::NAMESPACE_UUID, self::CANCELLATION_INPUT_PREFIX . $orderId);
     }
 
     /**

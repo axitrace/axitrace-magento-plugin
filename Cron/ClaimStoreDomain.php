@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AxiTrace\Tracking\Cron;
 
 use AxiTrace\Tracking\Model\Domain\StoreDomainClaimer;
+use AxiTrace\Tracking\Model\Safety\FailureGuard;
 
 /**
  * Cron entry points of the store domain claim (etc/crontab.xml):
@@ -14,17 +15,19 @@ use AxiTrace\Tracking\Model\Domain\StoreDomainClaimer;
  */
 class ClaimStoreDomain
 {
-    public function __construct(private readonly StoreDomainClaimer $claimer)
-    {
+    public function __construct(
+        private readonly StoreDomainClaimer $claimer,
+        private readonly FailureGuard $guard,
+    ) {
     }
 
     public function execute(): void
     {
-        $this->claimer->claim();
+        $this->guard->run('daily store domain claim', fn () => $this->claimer->claim());
     }
 
     public function executeIfNeverClaimed(): void
     {
-        $this->claimer->claimIfNeverClaimed();
+        $this->guard->run('first store domain claim', fn () => $this->claimer->claimIfNeverClaimed());
     }
 }

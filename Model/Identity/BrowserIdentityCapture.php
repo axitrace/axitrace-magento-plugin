@@ -62,7 +62,7 @@ class BrowserIdentityCapture
         );
     }
 
-    private function isShopperBrowserRequest(): bool
+    public function isShopperBrowserRequest(): bool
     {
         try {
             $areaCode = $this->appState->getAreaCode();

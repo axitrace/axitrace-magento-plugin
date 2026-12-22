@@ -1,18 +1,25 @@
 /**
- * RequireJS-friendly SDK loader for Luma.
- *
- * The pixel.phtml template loads the SDK via a plain <script defer> tag so it
- * benefits from native loading semantics. This module exposes a tiny helper
- * for any Magento Luma component that wants to wait for the SDK to be ready
- * before pushing custom events.
+ * RequireJS helper for a Luma component that wants to send its own events once the
+ * AxiTrace SDK is ready.
  *
  * Usage:
- *   require(['AxiTrace_Tracking/js/axitrace-sdk-loader'], function (axitrace) {
+ *   require(['axitraceSdkLoader'], function (axitrace) {
  *       axitrace.whenReady(function (sdk) { sdk.track('custom', { ... }); });
  *   });
+ *
+ * The callback never runs when the SDK is blocked, and an error in it is reported in
+ * the console instead of breaking the component.
  */
 define([], function () {
     'use strict';
+
+    function call(callback) {
+        try {
+            callback(window.axitrace);
+        } catch (e) {
+            window.console.warn('AxiTrace: whenReady callback failed', e);
+        }
+    }
 
     return {
         whenReady: function (callback) {
@@ -20,11 +27,11 @@ define([], function () {
                 return;
             }
             if (window.axitrace) {
-                callback(window.axitrace);
+                call(callback);
                 return;
             }
             window.addEventListener('axitrace:ready', function () {
-                callback(window.axitrace);
+                call(callback);
             }, { once: true });
         }
     };

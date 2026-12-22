@@ -2,10 +2,19 @@
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
 
-    <!--
-        Dedicated logger writing to var/log/axitrace.log so module diagnostics
-        do not get drowned in the global Magento system log.
-    -->
+    <!-- Magento's index triggers on sales_order name every column of the table. Without this a
+         missing column of ours would make every order update fail in the database itself.
+         updated_at is Magento's own entry of app/etc/di.xml, which this list replaces. -->
+    <type name="Magento\Framework\Mview\View\Subscription">
+        <arguments>
+            <argument name="ignoredUpdateColumns" xsi:type="array">
+                <item name="updated_at" xsi:type="string">updated_at</item>
+                <item name="axitrace_browser_identity" xsi:type="string">axitrace_browser_identity</item>
+            </argument>
+        </arguments>
+    </type>
+
+    <!-- The module log, var/log/axitrace.log. Every class gets SafeLogger, which never throws. -->
     <virtualType name="AxiTrace\Tracking\Logger\Handler" type="Magento\Framework\Logger\Handler\Base">
         <arguments>
             <argument name="fileName" xsi:type="string">/var/log/axitrace.log</argument>
@@ -21,68 +30,193 @@
         </arguments>
     </virtualType>
 
-    <!--
-        Inject the dedicated logger into module services that need it.
-    -->
-    <type name="AxiTrace\Tracking\Observer\OrderStateTransitionObserver">
+    <type name="AxiTrace\Tracking\Logger\SafeLogger">
         <arguments>
             <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
         </arguments>
     </type>
 
-    <type name="AxiTrace\Tracking\Observer\CaptureBrowserIdentityObserver">
+    <type name="AxiTrace\Tracking\Model\Safety\FailureGuard">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
     <type name="AxiTrace\Tracking\Model\Identity\OrderBrowserIdentityStore">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
-    <type name="AxiTrace\Tracking\Model\Queue\OrderEventConsumer">
+    <type name="AxiTrace\Tracking\Model\Delivery\PurchaseSender">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
-    <type name="AxiTrace\Tracking\Model\Refund\RefundSender">
+    <type name="AxiTrace\Tracking\Model\Delivery\OutboxProcessor">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
-    <type name="AxiTrace\Tracking\Observer\CreditmemoRefundObserver">
+    <type name="AxiTrace\Tracking\Model\Capture\OutboxReconciler">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
-        </arguments>
-    </type>
-
-    <type name="AxiTrace\Tracking\Observer\OrderCancelObserver">
-        <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
     <type name="AxiTrace\Tracking\Model\Config\ModuleConfig">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
     <type name="AxiTrace\Tracking\Model\HttpClient\IngestionApiClient">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
 
     <type name="AxiTrace\Tracking\Model\Domain\StoreDomainClaimer">
         <arguments>
-            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\Logger</argument>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
         </arguments>
     </type>
+
+    <type name="AxiTrace\Tracking\Model\Relay\MagentoRelayAdapter">
+        <arguments>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Model\Relay\RelayBootstrap">
+        <arguments>
+            <argument name="logger" xsi:type="object">AxiTrace\Tracking\Logger\SafeLogger</argument>
+        </arguments>
+    </type>
+
+    <!-- app:config:dump writes the secret key to app/etc/env.php, never to the shared config.php. -->
+    <type name="Magento\Config\Model\Config\TypePool">
+        <arguments>
+            <argument name="sensitive" xsi:type="array">
+                <item name="axitrace/general/secret_key" xsi:type="string">1</item>
+            </argument>
+        </arguments>
+    </type>
+
+    <!--
+        Entry points Magento builds in a shopper's or administrator's request, or on every
+        bin/magento call. Their collaborators are generated proxies: they are built on first
+        use, inside FailureGuard, so an error in a constructor cannot reach the shop.
+    -->
+    <type name="AxiTrace\Tracking\Observer\OrderPlacedObserver">
+        <arguments>
+            <argument name="capture" xsi:type="object">AxiTrace\Tracking\Model\Capture\OrderCapture\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Observer\OrderSavedObserver">
+        <arguments>
+            <argument name="capture" xsi:type="object">AxiTrace\Tracking\Model\Capture\OrderCapture\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Observer\OrderCancelledObserver">
+        <arguments>
+            <argument name="capture" xsi:type="object">AxiTrace\Tracking\Model\Capture\OrderCapture\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Observer\CreditmemoSavedObserver">
+        <arguments>
+            <argument name="capture" xsi:type="object">AxiTrace\Tracking\Model\Capture\OrderCapture\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Observer\SalesCommittedObserver">
+        <arguments>
+            <argument name="capture" xsi:type="object">AxiTrace\Tracking\Model\Capture\OrderCapture\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Observer\ClaimStoreDomainObserver">
+        <arguments>
+            <argument name="claimer" xsi:type="object">AxiTrace\Tracking\Model\Domain\StoreDomainClaimer\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Cron\ClaimStoreDomain">
+        <arguments>
+            <argument name="claimer" xsi:type="object">AxiTrace\Tracking\Model\Domain\StoreDomainClaimer\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Cron\DeliverOutbox">
+        <arguments>
+            <argument name="processor" xsi:type="object">AxiTrace\Tracking\Model\Delivery\OutboxProcessor\Proxy</argument>
+            <argument name="reconciler" xsi:type="object">AxiTrace\Tracking\Model\Capture\OutboxReconciler\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Console\Command\RetryFailedEventsCommand">
+        <arguments>
+            <argument name="processor" xsi:type="object">AxiTrace\Tracking\Model\Delivery\OutboxProcessor\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\ViewModel\StorefrontConfig">
+        <arguments>
+            <argument name="relay" xsi:type="object">AxiTrace\Tracking\Model\Relay\RelayBootstrap\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\ViewModel\CheckoutContext">
+        <arguments>
+            <argument name="checkoutSession" xsi:type="object">Magento\Checkout\Model\Session\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Block\Pixel">
+        <arguments>
+            <argument name="storefront" xsi:type="object">AxiTrace\Tracking\ViewModel\StorefrontConfig\Proxy</argument>
+            <argument name="product" xsi:type="object">AxiTrace\Tracking\ViewModel\ProductContext\Proxy</argument>
+            <argument name="category" xsi:type="object">AxiTrace\Tracking\ViewModel\CategoryContext\Proxy</argument>
+            <argument name="checkout" xsi:type="object">AxiTrace\Tracking\ViewModel\CheckoutContext\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Model\Csp\TrackingDomainPolicyCollector">
+        <arguments>
+            <argument name="config" xsi:type="object">AxiTrace\Tracking\Model\Config\ModuleConfig\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Controller\Domain\Proof">
+        <arguments>
+            <argument name="relayCredentials" xsi:type="object">AxiTrace\Tracking\Model\Relay\RelayCredentialStore\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Block\Adminhtml\System\Config\StatusIndicator">
+        <arguments>
+            <argument name="eventLogRepo" xsi:type="object">AxiTrace\Tracking\Model\EventLog\EventLogRepository\Proxy</argument>
+            <argument name="config" xsi:type="object">AxiTrace\Tracking\Model\Config\ModuleConfig\Proxy</argument>
+        </arguments>
+    </type>
+
+    <type name="AxiTrace\Tracking\Block\Adminhtml\System\Config\DomainVerificationStatus">
+        <arguments>
+            <argument name="statusStore" xsi:type="object">AxiTrace\Tracking\Model\Domain\StoreDomainStatusStore\Proxy</argument>
+        </arguments>
+    </type>
+
+    <!--
+        The shared relay core (Model/Relay/Core, copied from php-relay-core by
+        scripts/relay/sync-relay-core.sh) talks to Magento only through this adapter.
+    -->
+    <preference for="AxiTrace\Tracking\Model\Relay\Core\PlatformAdapter"
+                type="AxiTrace\Tracking\Model\Relay\MagentoRelayAdapter"/>
 
     <!--
         Repository binding for the EventLog entity.

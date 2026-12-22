@@ -189,12 +189,11 @@ class RefundPayloadBuilder
     {
         $utc = new \DateTimeZone('UTC');
 
-        if (is_string($storedUtc) && $storedUtc !== '') {
-            try {
-                return (new \DateTimeImmutable($storedUtc, $utc))->setTimezone($utc)->format('Y-m-d\TH:i:s\Z');
-            } catch (\Exception) {
-                // Unparseable stored value: use the moment of sending below.
-            }
+        $stored = is_string($storedUtc)
+            ? \DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $storedUtc, $utc)
+            : false;
+        if ($stored !== false) {
+            return $stored->format('Y-m-d\TH:i:s\Z');
         }
 
         return (new \DateTimeImmutable($now, $utc))->setTimezone($utc)->format('Y-m-d\TH:i:s\Z');

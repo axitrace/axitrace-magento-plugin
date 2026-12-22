@@ -5,7 +5,53 @@ All notable changes to `axitrace/module-tracking` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-22
+
+One package for Luma and Hyva, and a module that cannot stop the shop: every entry point catches every error of ours, logs it to `var/log/axitrace.log` and lets Magento carry on.
+
+### Upgrade notes
+- Run the full sequence from the README, `setup:di:compile` and `setup:static-content:deploy` included, inside maintenance mode.
+- Hyva stores no longer need `axitrace/module-tracking-hyva`. Installed next to this version it must be 0.2.0 (`composer require axitrace/module-tracking:^0.6 axitrace/module-tracking-hyva:^0.2`), which does nothing any more; an older one left in `app/code` does no harm.
+- The message queue `axitrace.order.event`, its consumer `axitrace_order_consumer` and the cron jobs `axitrace_consumer_runner` and `axitrace_retry_failed` are gone. Purchases left in `pending` by an older version within the last 7 days are sent after the update.
+
+### Fixed
+- **An error of the module could lose an order.** Placing an order wrote to `axitrace_event_log` and to Magento's message queue inside the order's own database transaction. When that write failed, for example because `setup:upgrade` had not run yet, the transaction was lost with it: the shopper saw "An error occurred on the server. Please try to place the order again." and no order existed. The purchase is now recorded after the order is committed, in a statement of its own.
+- **Only `\Exception` was caught.** A `\TypeError` or any other `\Error` in an observer, block, template, route or view model reached the shopper as an error page. Every entry point now catches `\Throwable`. The classes Magento builds before a page starts (layout, Content Security Policy, routers, observers) are created lazily, so not even a failing constructor stops a page.
+- **Hyva before 1.3.11 had no tracking at all**: the pixel used `$hyvaCsp`, which those versions do not provide.
+- **Add to cart was never sent on Hyva, and not for AJAX carts on Luma.** The pixel now compares Magento's own cart data before and after, so any button, quick view or AJAX cart extension counts and a refused add does not.
+- **Orders that go straight from `new` to `complete`** (zero total, virtual products invoiced and closed at once) were never sent.
+- **Cookie consent never reached the purchase on the standard checkout.** The decision is now read in the request that places the order and kept on the order.
+- **Purchases stayed `pending` for ever** when a queue message was lost. Cron now reads the table itself, and a second job finds paid orders of the last 3 days that were never recorded.
+- **Test Connection and Auto-Detect Domain always reported an error.** They asked the wrong host, sent the masked `******` instead of the saved key, and treated a workspace without a tracking domain of its own as a failure.
+- An order of one store view could be sent with the settings of another. The order's own store view decides now, and its **Purchase events** switch is honoured.
+- A failed Magento request to AxiTrace could hold up saving a credit memo in the admin. Refunds are recorded and sent by cron like purchases.
+- `begin_checkout` was also sent when a shopper edited a cart line.
+- An answer that does not come from AxiTrace (a proxy's or firewall's page with HTTP 200) counted as delivered.
+- **The success page no longer sends a copy of the purchase from the browser.** Without the secret key that copy arrived first and AxiTrace kept it: without the cookie consent, tax and shipping, and also for a bank transfer or cash on delivery order that was never paid. The server alone sends the purchase, when the order is paid, and the module adds nothing of its own to the order on the success page.
+- **Refunds and cancellations that could not be recorded** are now found and sent like purchases, and a refund waits for a purchase that is still on its way.
+- An event whose sending ended in a PHP fatal error (out of memory in another extension) was first in line again every time and held back all others.
+- The status of a request was read from the first status line only, so a `100 Continue` or a proxy's answer could hide the real one.
+- An order paid before the module was installed, put on hold and released again, counted as a new purchase.
+- A key that cannot be decrypted (a database copied from another installation) sent an unreadable key. Nothing is sent with it now, the status says so, and what waits is sent once the key is right again.
+- Magento's index triggers on `sales_order` named the module's column, so removing that column by hand stopped every order.
+- A wrong secret key of one store view held back the refunds of the others.
+- `app:config:dump` writes the secret key to `app/etc/env.php`, not to the shared `config.php`.
+- A store without the secret key asked AxiTrace to verify its domain every 15 minutes for ever.
+- An unwritable `var/log/axitrace.log` threw into Magento. The message now goes to PHP's error log.
+- `window.axitrace` and the `axitrace:ready` event exist on Luma too.
+
+### Added
+- **Tracking keeps working when a visitor's ad blocker blocks AxiTrace's hosts.** Each store view's own home URL now relays the SDK traffic as a last fallback: a storefront router (`Controller/Relay/Router`, before the URL rewrite and standard routers) answers only `/?<param>=c|s|l|k` with the shared relay core (`Model/Relay/Core`, synced from `php-relay-core`); every other request is untouched and never reads the relay credentials. The page renders the SDK 0.28 transport chain (`eventBases`, `scriptSources`: tracking domain -> API base URL -> the store's relay), and `pixel.phtml` loads the SDK from the next source when one is blocked. The relay forwards only an allow-list of headers and the `vt_vid` cookie, signs every forward with the installation's relay key (`axitrace-proxy-v1`), answers 503 after 5 ingestion failures in a minute, and re-sets `vt_vid` and the stored ad click ids from the server for their full lifetime (Safari). `c` and `l` are GET, `s` and `k` POST only, so a full-page cache or Varnish never stores an answer that sets a cookie. The relay key and the parameter (a neutral name from a fixed pool) are generated by the data patch `GenerateRelayCredentials` on install and upgrade (flag `axitrace_relay`, removed on `module:uninstall`); the key goes to AxiTrace in the store domain claim (the 15-minute cron claims once more after it was generated) and is activated when the domain proof serves its fingerprint (`relay_key_fp`). Requires the secret key. The release ZIP bundles the built SDK (`tools/bundle-sdk.sh`, `relay/sdk.min.js`); nothing is downloaded at runtime.
+- The storefront Content Security Policy also allows the API base URL as a script source, the SDK's second source when the tracking domain is blocked.
+- The status in Stores > Configuration > AxiTrace says when tracking is off, no key is set, a key cannot be decrypted or cron does not run.
+
+### Changed
+- A failed event is tried again for 7 days, with growing pauses of up to 6 hours, instead of 5 times.
+- `bin/magento axitrace:retry-failed` sends the waiting and failed events at once and prints how many were sent.
+
+### Removed
+- The message queue, its consumer and their configuration.
+- The **Log level** setting, which had no effect.
 
 ## [0.5.1] - 2026-11-23
 
