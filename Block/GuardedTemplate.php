@@ -48,11 +48,12 @@ class GuardedTemplate extends Template
      * JSON that is safe inside an inline script and never fails on a broken product
      * name: invalid UTF-8 is substituted, INF and NAN become 0.
      */
-    protected function inlineJson(mixed $data): string
+    protected function inlineJson(mixed $data, int $flags = 0): string
     {
         $json = json_encode(
             $data,
-            JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR
+            JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE
+                | JSON_PARTIAL_OUTPUT_ON_ERROR | $flags
         );
 
         return is_string($json) ? $json : 'null';

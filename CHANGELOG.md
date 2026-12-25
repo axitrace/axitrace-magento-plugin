@@ -5,6 +5,21 @@ All notable changes to `axitrace/module-tracking` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-25
+
+### Added
+- **Searches in the shop are collected completely.** The search results page prints a small JSON element (`axitrace-search-context`) with the phrase the visitor typed, the number of products Magento found (all pages, with the layered navigation filters of the page) and the products of the page in display order. The AxiTrace SDK sends the search with its result count, and clicks on results with their position. Searches and result clicks go to AxiTrace reports only, never to ad platforms. Every other event stays as it was.
+  - A phrase below the shop's minimum length and a search engine that does not answer have no number; neither is reported as "nothing found".
+  - The number is read from the product list the page has already loaded; the module runs no search of its own.
+  - The element holds nothing about the visitor, so Magento's full page cache and Varnish can serve it to everyone.
+  - Not covered: the advanced search form, a search term that leads to another page (Marketing > Search Terms, "Redirect URL"), and storefronts whose results are filled in by a search service in the browser (only the phrase is sent there).
+
+### Fixed
+- **A shopper who added to the cart right after opening the first page could find it empty.** On a page from the full page cache (built-in or Varnish) a new visitor has no session yet. With the shop-domain relay on, the SDK's request to the shop then brought a session of its own, and when its answer came last it replaced the session that held the cart. A relay request of a visitor without a session no longer starts one.
+
+### Changed
+- The Composer package names `magento/module-search`, part of every Magento installation, as a requirement.
+
 ## [0.6.0] - 2026-12-22
 
 One package for Luma and Hyva, and a module that cannot stop the shop: every entry point catches every error of ours, logs it to `var/log/axitrace.log` and lets Magento carry on.

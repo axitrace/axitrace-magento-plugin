@@ -20,6 +20,10 @@
  * only by its hash, which the renderer registers. The hosts themselves are allowed by
  * Model/Csp/TrackingDomainPolicyCollector.
  *
+ * On a search results page the element `axitrace-search-context` tells the SDK the phrase,
+ * the number of products found and the products of the page. It is data, not a script, so
+ * the policy does not apply to it.
+ *
  * @var \AxiTrace\Tracking\Block\Pixel $block
  * @var \Magento\Framework\View\Helper\SecureHtmlRenderer $secureRenderer
  */
@@ -31,7 +35,11 @@ if ($configJson === null) {
 
 $configScript = "\n    window.axitraceConfig = " . $configJson . ";\n"
     . '    window.axitracePageContext = ' . $block->getContextJson() . ";\n";
+$searchJson = $block->getSearchContextJson();
 ?>
+<?php if ($searchJson !== null): ?>
+<script type="application/json" id="axitrace-search-context"><?= /* @noEscape */ $searchJson ?></script>
+<?php endif; ?>
 <?= /* @noEscape */ $secureRenderer->renderTag('script', [], $configScript, false) ?>
 <?php ob_start(); ?>
     (function () {

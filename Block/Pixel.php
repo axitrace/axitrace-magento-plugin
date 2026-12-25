@@ -8,6 +8,7 @@ use AxiTrace\Tracking\Model\Safety\FailureGuard;
 use AxiTrace\Tracking\ViewModel\CategoryContext;
 use AxiTrace\Tracking\ViewModel\CheckoutContext;
 use AxiTrace\Tracking\ViewModel\ProductContext;
+use AxiTrace\Tracking\ViewModel\SearchContext;
 use AxiTrace\Tracking\ViewModel\StorefrontConfig;
 use Magento\Framework\View\Element\Template\Context;
 
@@ -31,6 +32,7 @@ class Pixel extends GuardedTemplate
         private readonly ProductContext $product,
         private readonly CategoryContext $category,
         private readonly CheckoutContext $checkout,
+        private readonly SearchContext $search,
         array $data = [],
     ) {
         parent::__construct($context, $guard, $data);
@@ -64,5 +66,15 @@ class Pixel extends GuardedTemplate
         };
 
         return $this->inlineJson((object) ($payload ? [$pageType => $payload] : []));
+    }
+
+    /**
+     * The JSON of the element `axitrace-search-context` on a search results page, or null.
+     */
+    public function getSearchContextJson(): ?string
+    {
+        $payload = $this->guard->run('reading the search', fn () => $this->search->getSearchPayload());
+
+        return $payload === null ? null : $this->inlineJson($payload, JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
     }
 }

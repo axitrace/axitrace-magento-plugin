@@ -144,6 +144,7 @@ to install with the Marketplace authentication keys from
 | `product.addToCart` | Storefront pixel: what Magento's own cart gained. It does not depend on the theme's button, so AJAX carts and quick-buy extensions count too, and a refused add does not. |
 | `begin_checkout` | Storefront pixel on the checkout page, with cart value/currency/item count. |
 | `add_payment_info` | Storefront pixel, best-effort, when the customer reaches the payment step. |
+| `search`, `select_item` | The search results page: the phrase, the number of products Magento found and clicks on results with their position. For AxiTrace reports only, never sent to ad platforms. |
 | `page.view` | Off by default (high volume) |
 | `transaction.refund` (credit memo) | A saved credit memo, partial or full. Sent only when the AxiTrace secret key is set. |
 | `transaction.refund` (cancellation) | A cancelled order that was already sent as a purchase, sent with `isCancellation = true`. Sent only when the AxiTrace secret key is set. |

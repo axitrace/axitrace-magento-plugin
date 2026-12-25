@@ -22,4 +22,9 @@
         </arguments>
     </type>
 
+    <!-- A relay request of a visitor without a session starts none, so its answer cannot replace the session with the cart. -->
+    <type name="Magento\Framework\Session\SessionStartChecker">
+        <plugin name="axitrace_relay_without_session" type="AxiTrace\Tracking\Plugin\NoSessionForRelayRequests"/>
+    </type>
+
 </config>

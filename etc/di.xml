@@ -183,6 +183,7 @@
             <argument name="product" xsi:type="object">AxiTrace\Tracking\ViewModel\ProductContext\Proxy</argument>
             <argument name="category" xsi:type="object">AxiTrace\Tracking\ViewModel\CategoryContext\Proxy</argument>
             <argument name="checkout" xsi:type="object">AxiTrace\Tracking\ViewModel\CheckoutContext\Proxy</argument>
+            <argument name="search" xsi:type="object">AxiTrace\Tracking\ViewModel\SearchContext\Proxy</argument>
         </arguments>
     </type>
 
